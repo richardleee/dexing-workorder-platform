@@ -20,7 +20,7 @@
     meta: null,
     route: 'dashboard',
     filters: {
-      wo: { tab: '', keyword: '', customer: '', category: '', status: '', doneFrom: '', doneTo: '', assigneeId: '', page: 1, pageSize: 20 },
+      wo: { tab: '', keyword: '', customer: '', category: '', status: '', doneFrom: '', doneTo: '', assigneeId: '', page: 1, pageSize: 25 },
       sim: { tab: '', keyword: '', cardType: '', holderId: '', page: 1, pageSize: 20 }
     },
     selectedSims: new Set(),
@@ -149,7 +149,10 @@
           break;
         }
         case 'stats': pageEl().innerHTML = Views.stats(await Api.stats()); break;
-        case 'users': pageEl().innerHTML = Views.users(await Api.get('users')); break;
+        case 'users': {
+          const [userList, dictList] = await Promise.all([Api.get('users'), Api.get('dicts')]);
+          pageEl().innerHTML = Views.users(userList, dictList); break;
+        }
         default: {
           const [m, s] = await Promise.all([Promise.resolve(state.meta), Api.stats()]);
           pageEl().innerHTML = Views.dashboard(m, s);
@@ -277,6 +280,14 @@
         Api.clearToken(); state.meta = null; location.hash = '#/dashboard'; showLogin(); return;
       }
       if (a === 'voice-input') { voiceInput(el.dataset.target); return; }
+      if (a === 'toggle-timeline') {
+        const tl = document.getElementById('wo-timeline');
+        if (tl) {
+          const collapsed = tl.classList.toggle('collapsed');
+          el.textContent = collapsed ? `展开全部 ${el.dataset.count} 条` : '收起';
+        }
+        return;
+      }
 
       // 以下动作均需请求后端
       try {
@@ -455,6 +466,22 @@
       case 'user-create': UI.modal({ title: '新增人员', body: Views.modals.userCreate(), wide: true }); return;
       case 'dict-create': UI.modal({ title: '新增字典项', body: Views.modals.dictCreate(), wide: true }); return;
 
+      case 'dict-edit':
+        UI.modal({
+          title: '修改字典取值',
+          body: Views.modals.dictEdit({ id: Number(id), value: el.dataset.value })
+        }); return;
+
+      case 'dict-delete':
+        confirmModal('删除字典项',
+          `确定删除「${UI.esc(el.dataset.value)}」吗？若该取值已被工单或 SIM 卡使用，系统会拒绝删除，可改用「改名」。`,
+          'dict-delete-do', { dictId: Number(id) }); return;
+
+      case 'dict-delete-do': {
+        await Api.del(`dicts/${state.modalContext.dictId}`);
+        UI.closeModal(); UI.toast('字典项已删除', 'success'); await render(); return;
+      }
+
       case 'user-toggle': {
         const active = el.dataset.active === '1';
         confirmModal(active ? '停用账号' : '启用账号',
@@ -592,6 +619,13 @@
       case 'dict-create': {
         await Api.post('dicts', data);
         UI.closeModal(); UI.toast('字典项已新增', 'success'); await render(); return;
+      }
+
+      case 'dict-edit': {
+        const r = await Api.patch(`dicts/${form.dataset.id}`, { value: data.value });
+        UI.closeModal();
+        UI.toast(r.updatedRecords ? `已改名，并同步更新 ${r.updatedRecords} 条历史记录` : '字典取值已更新', 'success');
+        await render(); return;
       }
 
       default: return;

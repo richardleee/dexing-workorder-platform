@@ -239,7 +239,9 @@ function exportWorkorders(user, res, url) {
 
 function createWorkorder(user, body) {
   requireRole(user, ['客服', '系统管理员']);
-  const required = ['enterprise', 'plate_no', 'driver_name', 'driver_phone', 'device_type', 'requirement', 'category'];
+  // 司机姓名与联系方式为选填（PRD 修订）：未填写时以空字符串入库，
+  // 避免在已有 SQLite 库上做 NOT NULL 约束迁移，同时保持字段可被检索。
+  const required = ['enterprise', 'plate_no', 'device_type', 'requirement', 'category'];
   const miss = U.missing(body, required);
   if (miss.length) bad(`请填写完整：${miss.join('、')}`);
   if (!['新装', '维护'].includes(body.category)) bad('工单类别只能是「新装」或「维护」');
@@ -261,8 +263,8 @@ function createWorkorder(user, body) {
       assignee_id: assigneeId,
       enterprise: String(body.enterprise).trim(),
       plate_no: String(body.plate_no).trim(),
-      driver_name: String(body.driver_name).trim(),
-      driver_phone: String(body.driver_phone).trim(),
+      driver_name: body.driver_name ? String(body.driver_name).trim() : '',
+      driver_phone: body.driver_phone ? String(body.driver_phone).trim() : '',
       customer_contact: body.customer_contact ? String(body.customer_contact).trim() : null,
       device_type: String(body.device_type).trim(),
       requirement: String(body.requirement).trim(),
@@ -300,6 +302,9 @@ function patchWorkorder(user, wo, body) {
       }
     } else if (key === 'category') {
       if (!['新装', '维护'].includes(value)) bad('工单类别不合法');
+    } else if (key === 'driver_name' || key === 'driver_phone') {
+      // 选填字段清空时写空串（列保持 NOT NULL），不可写 NULL
+      value = value === null || value === undefined ? '' : String(value).trim();
     } else {
       value = value === null || value === '' ? null : String(value).trim();
     }
@@ -754,6 +759,55 @@ function addDict(user, body) {
   return { id: Number(r.lastInsertRowid) };
 }
 
+/** 字典台账：供「人员与字典」页面编辑，返回带 id 的原始记录 */
+function listDicts() {
+  return db.prepare('SELECT id, type, value FROM dicts ORDER BY type, id').all();
+}
+
+/**
+ * 修改字典取值：同事务内同步更新已引用该取值的历史数据，
+ * 避免下拉选项与工单 / SIM 卡台账出现不一致。
+ */
+function updateDict(user, id, body) {
+  requireRole(user, ['系统管理员']);
+  const item = db.prepare('SELECT * FROM dicts WHERE id = ?').get(id);
+  if (!item) notFound('字典项不存在');
+  const value = String(body.value || '').trim();
+  if (!value) bad('取值不能为空');
+  if (value === item.value) return { id, value, updatedRecords: 0 };
+  if (db.prepare('SELECT id FROM dicts WHERE type = ? AND value = ? AND id <> ?').get(item.type, value, id)) {
+    bad('该类型下已存在相同取值');
+  }
+  return tx(() => {
+    db.prepare('UPDATE dicts SET value = ? WHERE id = ?').run(value, id);
+    let updatedRecords = 0;
+    if (item.type === 'device_type') {
+      const r = db.prepare('UPDATE workorders SET device_type = ? WHERE device_type = ?').run(value, item.value);
+      updatedRecords = Number(r.changes);
+    }
+    if (item.type === 'card_type') {
+      const r = db.prepare('UPDATE sim_cards SET card_type = ? WHERE card_type = ?').run(value, item.value);
+      updatedRecords = Number(r.changes);
+    }
+    return { id, value, oldValue: item.value, updatedRecords };
+  });
+}
+
+/** 删除字典项：已被业务数据引用时拒绝删除，且每类至少保留一个取值 */
+function deleteDict(user, id) {
+  requireRole(user, ['系统管理员']);
+  const item = db.prepare('SELECT * FROM dicts WHERE id = ?').get(id);
+  if (!item) notFound('字典项不存在');
+  const used = item.type === 'device_type'
+    ? db.prepare('SELECT COUNT(*) AS c FROM workorders WHERE device_type = ?').get(item.value).c
+    : db.prepare('SELECT COUNT(*) AS c FROM sim_cards WHERE card_type = ?').get(item.value).c;
+  if (used) throw new ApiError(409, `「${item.value}」已被 ${used} 条记录使用，不能删除；可先改名或改用其他取值`);
+  const count = db.prepare('SELECT COUNT(*) AS c FROM dicts WHERE type = ?').get(item.type).c;
+  if (count <= 1) bad('该类型至少需保留一个取值');
+  db.prepare('DELETE FROM dicts WHERE id = ?').run(id);
+  return { id, deleted: true };
+}
+
 /** ---------------- 认证 ---------------- */
 
 function login(req, res, body) {
@@ -824,7 +878,13 @@ async function handleApi(req, res, url) {
 
     if (group === 'stats' && method === 'GET') return U.ok(res, getStats(user));
 
-    if (group === 'dicts' && method === 'POST') return U.ok(res, addDict(user, await U.readBody(req)));
+    if (group === 'dicts') {
+      if (method === 'GET' && !parts[1]) return U.ok(res, listDicts());
+      if (method === 'POST' && !parts[1]) return U.ok(res, addDict(user, await U.readBody(req)));
+      const dictId = Number(parts[1]);
+      if (dictId && method === 'PATCH') return U.ok(res, updateDict(user, dictId, await U.readBody(req)));
+      if (dictId && method === 'DELETE') return U.ok(res, deleteDict(user, dictId));
+    }
 
     if (group === 'users') {
       if (method === 'GET' && !parts[1]) return U.ok(res, listUsers(user));

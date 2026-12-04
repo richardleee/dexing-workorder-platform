@@ -38,6 +38,25 @@ async function login(phone) {
   return r.data.data ? r.data.data.token : null;
 }
 
+/**
+ * 取一张在库卡；若演示库里的在库卡已被前几轮测试耗尽，则现建一张测试专用卡。
+ * 保证冒烟测试可反复运行（幂等），不依赖数据库是全新状态。
+ */
+async function ensureStockCard(token) {
+  const stock = await call('GET', 'simcards?status=在库&pageSize=1', undefined, token);
+  const existing = stock.data.data && stock.data.data.list[0];
+  if (existing) return existing;
+  const iccid = `898600${String(Date.now()).slice(-9)}${Math.floor(Math.random() * 9)}`;
+  const created = await call('POST', 'simcards', {
+    iccid, card_type: '全网卡', purchase_date: new Date().toISOString().slice(0, 10),
+    batch_no: 'SMOKE-TEST'
+  }, token);
+  if (created.status !== 200 || !created.data.data) {
+    throw new Error(`补充测试用 SIM 卡失败：${JSON.stringify(created.data)}`);
+  }
+  return { id: created.data.data.id, iccid };
+}
+
 const TAG = String(Date.now()).slice(-6);
 const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
 
@@ -72,6 +91,23 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     '创建工单并自动生成编号', JSON.stringify(created.data));
   const woId = created.data.data.id;
 
+  // 4b. 司机姓名与联系方式为选填
+  const noDriver = await call('POST', 'workorders', {
+    category: '维护', enterprise: `无司机信息工单${TAG}`, plate_no: '粤TESTNO1',
+    device_type: '定位终端', requirement: '验证司机字段选填', customer_contact: '测试客户'
+  }, cs);
+  assert(noDriver.status === 200, '司机姓名 / 联系方式留空仍可创建工单', JSON.stringify(noDriver.data));
+  const noDriverId = noDriver.data.data ? noDriver.data.data.id : null;
+  if (noDriverId) {
+    const d0 = await call('GET', `workorders/${noDriverId}`, undefined, cs);
+    assert(d0.data.data.driver_name === '' && d0.data.data.driver_phone === '', '选填字段以空串入库且详情可正常展示');
+    const p1 = await call('PATCH', `workorders/${noDriverId}`, { driver_name: '临时司机', driver_phone: '13800138888' }, cs);
+    const p2 = await call('PATCH', `workorders/${noDriverId}`, { driver_name: '', driver_phone: '' }, cs);
+    const d1 = await call('GET', `workorders/${noDriverId}`, undefined, cs);
+    assert(p1.status === 200 && p2.status === 200 && d1.data.data.driver_name === '',
+      '修改工单可填写并再次清空司机字段');
+  }
+
   // 5. 公共池可见性
   const pool = await call('GET', 'workorders?view=public', undefined, eng1);
   assert(pool.data.data.list.some((w) => w.id === woId), '公共待处理池对工程师可见');
@@ -91,8 +127,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   assert(received.status === 200 && received.data.data.status === '已接收任务', '接收工单并写入司机反馈');
 
   // 8. 客服领用一张在库 SIM 卡给中标工程师
-  const stock = await call('GET', 'simcards?status=在库&pageSize=1', undefined, cs);
-  const card = stock.data.data.list[0];
+  const card = await ensureStockCard(cs);
   const holderId = c1.status === 200 ? 2 : 3;
   const issued = await call('POST', 'simcards/issue', { ids: [card.id], holderId }, cs);
   assert(issued.status === 200 && issued.data.data.count === 1, 'SIM 卡领用登记');
@@ -130,8 +165,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     requirement: '验证作废回退', assignee_id: 2
   }, cs);
   await call('POST', `workorders/${wo3.data.data.id}/receive`, { feedback: '测试' }, eng1);
-  const stock2 = await call('GET', 'simcards?status=在库&pageSize=1', undefined, cs);
-  const card2 = stock2.data.data.list[0];
+  const card2 = await ensureStockCard(cs);
   await call('POST', 'simcards/issue', { ids: [card2.id], holderId: 2 }, cs);
   await call('POST', `workorders/${wo3.data.data.id}/use-sim`, { iccid: card2.iccid }, eng1);
   await call('POST', `workorders/${wo3.data.data.id}/cancel`, { reason: '冒烟测试作废' }, cs);
@@ -166,6 +200,34 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   assert(forbidden.status === 403, '工程师无权创建工单');
   const noToken = await call('GET', 'workorders');
   assert(noToken.status === 401, '未登录访问业务接口返回 401');
+
+  // 17. 字典维护：查询、新增、改名同步历史数据、删除保护
+  const dicts = await call('GET', 'dicts', undefined, admin);
+  assert(dicts.status === 200 && dicts.data.data.length > 0 && dicts.data.data[0].id,
+    '字典台账可查询（带 id）');
+  const newDict = await call('POST', 'dicts', { type: 'device_type', value: `测试类别${TAG}` }, admin);
+  assert(newDict.status === 200, '新增字典项');
+  const dictId = newDict.data.data && newDict.data.data.id;
+  if (dictId) {
+    const renamed = await call('PATCH', `dicts/${dictId}`, { value: `改名类别${TAG}` }, admin);
+    assert(renamed.status === 200 && renamed.data.data.value === `改名类别${TAG}`, '修改字典取值');
+    const metaAfter = await call('GET', 'meta', undefined, cs);
+    assert(metaAfter.data.data.dicts.deviceType.includes(`改名类别${TAG}`), '改名后下拉选项同步更新');
+    const delOk = await call('DELETE', `dicts/${dictId}`, undefined, admin);
+    assert(delOk.status === 200, '删除未被引用的字典项');
+  }
+  const usedDict = (dicts.data.data || []).find((d) => d.type === 'device_type' && d.value === '定位终端');
+  if (usedDict) {
+    const delUsed = await call('DELETE', `dicts/${usedDict.id}`, undefined, admin);
+    assert(delUsed.status === 409, '已被引用的字典项拒绝删除');
+    const tmpValue = `定位终端改${TAG}`;
+    const renameUsed = await call('PATCH', `dicts/${usedDict.id}`, { value: tmpValue }, admin);
+    assert(renameUsed.status === 200 && renameUsed.data.data.updatedRecords > 0,
+      '字典改名同步更新历史工单记录数', JSON.stringify(renameUsed.data));
+    const wo2Detail = await call('GET', 'workorders/2', undefined, cs);
+    assert(wo2Detail.data.data.device_type === tmpValue, '历史工单取值随字典改名同步');
+    await call('PATCH', `dicts/${usedDict.id}`, { value: '定位终端' }, admin); // 还原演示数据
+  }
 
   console.log(`\n=== 结果：${passed} 通过 / ${failed} 失败 ===\n`);
   process.exit(failed ? 1 : 0);

@@ -67,6 +67,11 @@ const users = [{
   id: 1, name: '张敏', phone: '13800138001', role: '客服',
   active: true, mustChange: true, created_at: ts
 }];
+const dicts = [
+  { id: 1, type: 'device_type', value: '定位终端' },
+  { id: 2, type: 'device_type', value: '车载视频终端' },
+  { id: 3, type: 'card_type', value: '小流量卡' }
+];
 
 const cases = [
   ['dashboard', () => V.dashboard(meta, stats)],
@@ -75,7 +80,8 @@ const cases = [
   ['workorderDetail', () => V.workorderDetail(wo, meta)],
   ['simcards', () => V.simcards(state, simData, meta)],
   ['stats', () => V.stats(stats)],
-  ['users', () => V.users(users)],
+  ['users', () => V.users(users, dicts)],
+  ['workorderDetail（司机信息留空）', () => V.workorderDetail({ ...wo, driver_name: '', driver_phone: '' }, meta)],
   // 模态框模板，签名与 app.js 中的真实调用保持一致
   ['modal:password', () => V.modals.password()],
   ['modal:simCreate', () => V.modals.simCreate(meta)],
@@ -86,6 +92,7 @@ const cases = [
   ['modal:noVisit', () => V.modals.noVisit()],
   ['modal:userCreate', () => V.modals.userCreate()],
   ['modal:dictCreate', () => V.modals.dictCreate()],
+  ['modal:dictEdit', () => V.modals.dictEdit({ id: 1, value: '定位终端' })],
   ['modal:editWo', () => V.modals.editWo(wo, meta)],
   ['modal:photoZoom', () => V.modals.photoZoom('/uploads/a.jpg')]
 ];

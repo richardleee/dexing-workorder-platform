@@ -71,6 +71,7 @@ window.Api = (function () {
     get: (path, params) => request('GET', `${path}${qs(params)}`),
     post: (path, body) => request('POST', path, body || {}),
     patch: (path, body) => request('PATCH', path, body || {}),
+    del: (path) => request('DELETE', path),
     login: (phone, password) => request('POST', 'auth/login', { phone, password }),
     logout: () => request('POST', 'auth/logout'),
     meta: () => request('GET', 'meta'),
