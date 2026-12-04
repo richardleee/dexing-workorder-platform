@@ -436,9 +436,10 @@ window.Views = (function () {
       <button class="chip-btn danger" data-action="dict-delete" data-id="${it.id}" data-value="${E(it.value)}" title="删除">×</button>
     </span>`).join('');
   }
-  function users(list, dicts = []) {
+  function users(list, dicts = [], meta = null) {
     const device = dicts.filter((d) => d.type === 'device_type');
     const card = dicts.filter((d) => d.type === 'card_type');
+    const canEdit = !meta || meta.user.role === '系统管理员';
     return `<div class="page-head compact-head"><div><h2>人员与字典</h2>
         <p>账号启用 / 停用、字典新增与修改；停用工程师后其待处理工单自动退回公共池</p></div>
       <div class="btn-row"><button class="btn btn-outline btn-sm" data-action="dict-create">+ 新增字典项</button>
@@ -453,7 +454,10 @@ window.Views = (function () {
         <td data-label="状态">${u.active ? '<span class="tag tag-stock">启用</span>' : '<span class="tag tag-void">停用</span>'}</td>
         <td data-label="首次改密">${u.mustChange ? '<span class="tag tag-wait">待修改</span>' : '<span class="muted">已完成</span>'}</td>
         <td data-label="创建时间" class="muted">${UI.dt(u.created_at)}</td>
-        <td class="actions"><button class="btn ${u.active ? 'btn-danger' : 'btn-outline'} btn-sm" data-action="user-toggle" data-id="${u.id}" data-active="${u.active ? 1 : 0}">${u.active ? '停用' : '启用'}</button></td>
+        <td class="actions">
+          ${canEdit ? `<button class="btn btn-outline btn-sm" data-action="user-edit" data-id="${u.id}">编辑</button>` : ''}
+          <button class="btn ${u.active ? 'btn-danger' : 'btn-outline'} btn-sm" data-action="user-toggle" data-id="${u.id}" data-active="${u.active ? 1 : 0}">${u.active ? '停用' : '启用'}</button>
+        </td>
       </tr>`).join('')}</tbody></table></div></div>
     <div class="two-col dict-cols">
       <div class="card"><div class="card-head"><h3>设备类别字典</h3><span class="sub">${device.length} 项 · ✎ 改名 / × 删除</span></div>
@@ -507,6 +511,19 @@ window.Views = (function () {
     noVisit: () => `<form data-form="wo-novisit">
       ${UI.field('远程处理说明', 'process_note', { rows: 3, placeholder: '如：电话指导司机重启设备后恢复，无需上门' })}
       <button type="submit" class="btn btn-primary">确认结束工单</button>
+    </form>`,
+    userEdit: (u) => `<form data-form="user-edit" data-id="${E(u.id)}" class="form-grid">
+      <div class="span-2 notice">手机号 <b>${E(u.phone)}</b> 为登录账号，不可修改。新密码留空表示不修改密码。</div>
+      ${UI.field('姓名', 'name', { value: u.name, required: true })}
+      ${UI.field('角色', 'role', { options: ['客服', '安装工程师', '系统管理员'], value: u.role, required: true, placeholder: '' })}
+      ${UI.field('新密码（选填）', 'password', {
+        type: 'password', span: true, placeholder: '留空则不修改', help: '6~32 位；修改后该用户其他登录会话立即失效，需使用新密码重新登录'
+      })}
+      ${UI.field('确认新密码', 'confirmPassword', { type: 'password', span: true, placeholder: '再次输入新密码' })}
+      <div class="span-2 btn-row">
+        <button type="button" class="btn btn-outline btn-sm" data-action="fill-default-password" data-phone="${E(u.phone)}">填入初始密码（手机号后 6 位）</button>
+      </div>
+      <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存修改</button></div>
     </form>`,
     userCreate: () => `<form data-form="user-create" class="form-grid">
       ${UI.field('姓名', 'name', { required: true, placeholder: '请输入姓名' })}

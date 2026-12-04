@@ -73,6 +73,7 @@ const dicts = [
   { id: 3, type: 'card_type', value: '小流量卡' }
 ];
 
+const adminMeta = { ...meta, user: { ...meta.user, role: '系统管理员' } };
 const cases = [
   ['dashboard', () => V.dashboard(meta, stats)],
   ['workorders', () => V.workorders(state, woData, meta)],
@@ -80,7 +81,8 @@ const cases = [
   ['workorderDetail', () => V.workorderDetail(wo, meta)],
   ['simcards', () => V.simcards(state, simData, meta)],
   ['stats', () => V.stats(stats)],
-  ['users', () => V.users(users, dicts)],
+  ['users（管理员视图）', () => V.users(users, dicts, adminMeta)],
+  ['users（客服视图）', () => V.users(users, dicts, meta)],
   ['workorderDetail（司机信息留空）', () => V.workorderDetail({ ...wo, driver_name: '', driver_phone: '' }, meta)],
   // 模态框模板，签名与 app.js 中的真实调用保持一致
   ['modal:password', () => V.modals.password()],
@@ -91,6 +93,7 @@ const cases = [
   ['modal:cancelWo', () => V.modals.cancelWo()],
   ['modal:noVisit', () => V.modals.noVisit()],
   ['modal:userCreate', () => V.modals.userCreate()],
+  ['modal:userEdit', () => V.modals.userEdit(users[0])],
   ['modal:dictCreate', () => V.modals.dictCreate()],
   ['modal:dictEdit', () => V.modals.dictEdit({ id: 1, value: '定位终端' })],
   ['modal:editWo', () => V.modals.editWo(wo, meta)],

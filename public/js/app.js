@@ -151,7 +151,8 @@
         case 'stats': pageEl().innerHTML = Views.stats(await Api.stats()); break;
         case 'users': {
           const [userList, dictList] = await Promise.all([Api.get('users'), Api.get('dicts')]);
-          pageEl().innerHTML = Views.users(userList, dictList); break;
+          state.userList = userList;
+          pageEl().innerHTML = Views.users(userList, dictList, state.meta); break;
         }
         default: {
           const [m, s] = await Promise.all([Promise.resolve(state.meta), Api.stats()]);
@@ -280,6 +281,16 @@
         Api.clearToken(); state.meta = null; location.hash = '#/dashboard'; showLogin(); return;
       }
       if (a === 'voice-input') { voiceInput(el.dataset.target); return; }
+      if (a === 'fill-default-password') {
+        const form = document.querySelector('[data-form="user-edit"]');
+        if (form) {
+          const pwd = String(el.dataset.phone).slice(-6);
+          form.querySelector('[name="password"]').value = pwd;
+          form.querySelector('[name="confirmPassword"]').value = pwd;
+          UI.toast(`已填入初始密码 ${pwd}，保存后生效`, 'info');
+        }
+        return;
+      }
       if (a === 'toggle-timeline') {
         const tl = document.getElementById('wo-timeline');
         if (tl) {
@@ -464,6 +475,12 @@
       }
 
       case 'user-create': UI.modal({ title: '新增人员', body: Views.modals.userCreate(), wide: true }); return;
+
+      case 'user-edit': {
+        const target = (state.userList || []).find((u) => u.id === Number(id));
+        if (!target) throw new Error('未找到该人员信息，请刷新页面后重试');
+        UI.modal({ title: `编辑人员 · ${target.name}`, body: Views.modals.userEdit(target), wide: true }); return;
+      }
       case 'dict-create': UI.modal({ title: '新增字典项', body: Views.modals.dictCreate(), wide: true }); return;
 
       case 'dict-edit':
@@ -614,6 +631,19 @@
       case 'user-create': {
         await Api.post('users', data);
         UI.closeModal(); UI.toast('账号已创建，初始密码为手机号后 6 位', 'success'); await render(); return;
+      }
+
+      case 'user-edit': {
+        if (data.password && data.password !== data.confirmPassword) throw new Error('两次输入的新密码不一致');
+        const payload = { name: data.name, role: data.role };
+        if (data.password) payload.password = data.password;
+        const r = await Api.patch(`users/${form.dataset.id}`, payload);
+        UI.closeModal();
+        const what = r.changed.length ? `已更新：${r.changed.join('、')}` : '没有需要更新的字段';
+        const extra = r.sessionsCleared ? ` · 已失效 ${r.sessionsCleared} 个旧会话` : '';
+        const returned = r.returnedWorkorders ? ` · ${r.returnedWorkorders} 张待处理工单退回公共池` : '';
+        UI.toast(`${what}${extra}${returned}`, 'success');
+        await render(); return;
       }
 
       case 'dict-create': {

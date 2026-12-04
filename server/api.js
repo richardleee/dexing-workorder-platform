@@ -694,6 +694,77 @@ function toggleUser(user, id, body) {
   });
 }
 
+/**
+ * 管理员编辑人员：姓名、角色、密码。
+ * - 手机号是登录唯一标识，不提供修改。
+ * - 禁止修改自己的角色，避免误操作导致失去管理权限。
+ * - 角色不再是安装工程师时，名下「待处理」工单自动退回公共池（与停用规则一致）；
+ *   「已接收任务」工单保留指派，由客服改派给其他工程师。
+ * - 密码或角色变更后失效该用户的其他会话；管理员改自己密码时保留当前会话。
+ */
+function updateUser(user, id, body, currentToken) {
+  requireRole(user, ['系统管理员']);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) notFound('用户不存在');
+
+  const sets = [];
+  const args = [];
+  const changed = [];
+  let nextRole = target.role;
+  let passwordChanged = false;
+
+  if ('name' in body) {
+    const name = String(body.name || '').trim();
+    if (!name) bad('姓名不能为空');
+    if (name !== target.name) {
+      sets.push('name = ?'); args.push(name); changed.push('姓名');
+    }
+  }
+  if ('role' in body && body.role !== target.role) {
+    if (!['客服', '安装工程师', '系统管理员'].includes(body.role)) bad('角色不合法');
+    if (target.id === user.id) bad('不能修改自己的角色，以免失去管理权限');
+    nextRole = body.role;
+    sets.push('role = ?'); args.push(nextRole); changed.push('角色');
+  }
+  if ('password' in body) {
+    const pwd = String(body.password || '');
+    if (pwd) {
+      if (!/^.{6,32}$/.test(pwd)) bad('新密码长度需为 6~32 位');
+      if (U.verifyPassword(pwd, target.password_hash)) bad('新密码不能与当前密码相同');
+      sets.push('password_hash = ?'); args.push(U.hashPassword(pwd));
+      sets.push('must_change = 0');
+      passwordChanged = true;
+      changed.push('密码');
+    }
+  }
+  if (!sets.length) return { id, changed: [], role: nextRole, returnedWorkorders: 0, sessionsCleared: 0 };
+
+  return tx(() => {
+    db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...args, id);
+
+    let returned = 0;
+    if (target.role === '安装工程师' && nextRole !== '安装工程师') {
+      const pending = db.prepare("SELECT id, code FROM workorders WHERE assignee_id = ? AND status = '待处理'").all(id);
+      for (const wo of pending) {
+        db.prepare("UPDATE workorders SET assignee_id = NULL WHERE id = ? AND status = '待处理'").run(wo.id);
+        woLog(wo.id, '退回公共池', user.id, `${target.name} 角色变更为「${nextRole}」，工单自动退回公共池`);
+      }
+      returned = pending.length;
+    }
+
+    let sessionsCleared = 0;
+    if (passwordChanged || nextRole !== target.role) {
+      const keepCurrent = target.id === user.id && currentToken;
+      const sql = keepCurrent
+        ? 'DELETE FROM sessions WHERE user_id = ? AND token <> ?'
+        : 'DELETE FROM sessions WHERE user_id = ?';
+      const params = keepCurrent ? [id, currentToken] : [id];
+      sessionsCleared = Number(db.prepare(sql).run(...params).changes);
+    }
+    return { id, changed, role: nextRole, returnedWorkorders: returned, sessionsCleared };
+  });
+}
+
 function getStats(user) {
   const statusRows = db.prepare('SELECT status, COUNT(*) AS c FROM workorders GROUP BY status').all();
   const byStatus = Object.fromEntries(statusRows.map((r) => [r.status, r.c]));
@@ -890,6 +961,10 @@ async function handleApi(req, res, url) {
       if (method === 'GET' && !parts[1]) return U.ok(res, listUsers(user));
       if (method === 'POST' && !parts[1]) return U.ok(res, createUser(user, await U.readBody(req)));
       if (method === 'POST' && parts[2] === 'toggle') return U.ok(res, toggleUser(user, Number(parts[1]), await U.readBody(req)));
+      if ((method === 'PATCH' || method === 'PUT') && parts[1]) {
+        const currentToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+        return U.ok(res, updateUser(user, Number(parts[1]), await U.readBody(req), currentToken));
+      }
     }
 
     if (group === 'workorders') {

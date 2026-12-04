@@ -229,6 +229,37 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     await call('PATCH', `dicts/${usedDict.id}`, { value: '定位终端' }, admin); // 还原演示数据
   }
 
+  // 18. 人员账号编辑：姓名 / 角色 / 密码
+  const testPhone = `139${String(Date.now()).slice(-8)}`;
+  const createdUser = await call('POST', 'users', { phone: testPhone, name: '测试人员', role: '安装工程师' }, admin);
+  assert(createdUser.status === 200, '创建测试人员账号');
+  const uid = createdUser.data.data && createdUser.data.data.id;
+  if (uid) {
+    const wo5 = await call('POST', 'workorders', {
+      category: '维护', enterprise: `角色变更测试${TAG}`, plate_no: '粤TEST005',
+      device_type: '定位终端', requirement: '验证角色变更退回', assignee_id: uid
+    }, cs);
+    const edited = await call('PATCH', `users/${uid}`, {
+      name: '测试人员改', role: '客服', password: 'TestPass123'
+    }, admin);
+    assert(edited.status === 200 && ['姓名', '角色', '密码'].every((k) => edited.data.data.changed.includes(k)),
+      '管理员可同时修改姓名 / 角色 / 密码', JSON.stringify(edited.data));
+    assert(edited.data.data.returnedWorkorders >= 1, '角色变更时待处理工单自动退回公共池');
+    const wo5After = await call('GET', `workorders/${wo5.data.data.id}`, undefined, cs);
+    assert(wo5After.data.data.assignee_id === null, '退回后工单变为未指派');
+    const newPwdLogin = await call('POST', 'auth/login', { phone: testPhone, password: 'TestPass123' });
+    assert(newPwdLogin.status === 200, '新密码可登录');
+    const oldPwdLogin = await call('POST', 'auth/login', { phone: testPhone, password: testPhone.slice(-6) });
+    assert(oldPwdLogin.status === 400, '旧初始密码已失效');
+    const restored = await call('PATCH', `users/${uid}`, { role: '安装工程师', password: testPhone.slice(-6) }, admin);
+    assert(restored.status === 200, '可再次修改角色与密码');
+    const listAfter = await call('GET', 'users', undefined, admin);
+    const uAfter = listAfter.data.data.find((u) => u.id === uid);
+    assert(uAfter && uAfter.name === '测试人员改' && uAfter.role === '安装工程师', '人员列表反映最新姓名与角色');
+  }
+  const selfEdit = await call('PATCH', 'users/4', { role: '客服' }, admin);
+  assert(selfEdit.status === 400, '管理员不能修改自己的角色');
+
   console.log(`\n=== 结果：${passed} 通过 / ${failed} 失败 ===\n`);
   process.exit(failed ? 1 : 0);
 })().catch((err) => {
