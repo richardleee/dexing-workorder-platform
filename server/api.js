@@ -1,0 +1,887 @@
+'use strict';
+
+/**
+ * 德行工单管理平台 - REST API 与业务规则
+ * 依据《工单管理系统 PRD V1.2》
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { db, DB_DIR, tx, insert } = require('./db');
+const U = require('./util');
+
+const SESSION_MINUTES = 8 * 60;
+const LOCK_MINUTES = 10;
+const MAX_FAILS = 5;
+const UPLOAD_DIR = path.join(DB_DIR, 'uploads');
+
+// 登录失败计数放在进程内：容器重启自动清零，避免额外表结构
+const loginFails = new Map();
+
+class ApiError extends Error {
+  constructor(status, message, extra = {}) {
+    super(message);
+    this.status = status;
+    this.extra = extra;
+  }
+}
+
+const bad = (msg) => { throw new ApiError(400, msg); };
+const forbidden = (msg = '无权限执行此操作') => { throw new ApiError(403, msg); };
+const notFound = (msg = '数据不存在') => { throw new ApiError(404, msg); };
+
+function woLog(workorderId, action, actorId, detail) {
+  insert('workorder_logs', {
+    workorder_id: workorderId, action, actor_id: actorId,
+    detail: detail || null, created_at: U.now()
+  });
+}
+
+function simLog(simId, action, actorId, detail) {
+  insert('sim_logs', {
+    sim_id: simId, action, actor_id: actorId,
+    detail: detail || null, created_at: U.now()
+  });
+}
+
+function currentUser(req) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return null;
+  const row = db.prepare(`
+    SELECT u.*, s.expires_at FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    WHERE s.token = ?
+  `).get(token);
+  if (!row || !row.active || row.expires_at <= U.now()) return null;
+  return row;
+}
+
+function requireUser(req) {
+  const user = currentUser(req);
+  if (!user) throw new ApiError(401, '登录已过期，请重新登录');
+  return user;
+}
+
+function requireRole(user, roles) {
+  if (!roles.includes(user.role)) forbidden(`仅 ${roles.join(' / ')} 可执行此操作`);
+}
+
+function publicUser(u) {
+  return {
+    id: u.id, phone: u.phone, name: u.name, role: u.role,
+    active: !!u.active, mustChange: !!u.must_change
+  };
+}
+
+function getWorkorder(id) {
+  const row = db.prepare('SELECT * FROM workorders WHERE id = ?').get(id);
+  if (!row) notFound('工单不存在');
+  return row;
+}
+
+function getSim(id) {
+  const row = db.prepare('SELECT * FROM sim_cards WHERE id = ?').get(id);
+  if (!row) notFound('SIM 卡不存在');
+  return row;
+}
+
+function nextCode(orderDate) {
+  const prefix = `WO-${String(orderDate).replace(/-/g, '')}-`;
+  const row = db.prepare('SELECT code FROM workorders WHERE code LIKE ? ORDER BY code DESC LIMIT 1')
+    .get(`${prefix}%`);
+  const seq = row ? Number(row.code.slice(-4)) + 1 : 1;
+  return prefix + String(seq).padStart(4, '0');
+}
+
+function isEngineer(user) { return user.role === '安装工程师'; }
+function isStaff(user) { return user.role === '客服' || user.role === '系统管理员'; }
+
+/** 工程师可见范围：指派给我的 + 未指派的公共池待处理单 */
+function canSeeWorkorder(user, wo) {
+  if (isStaff(user)) return true;
+  if (wo.assignee_id === user.id) return true;
+  return wo.assignee_id === null && wo.status === '待处理';
+}
+
+/** 工单终结时，把绑定的卡置为已使用 */
+function finishSimCard(wo, actorId, actionLabel) {
+  if (!wo.sim_id) return;
+  const card = db.prepare('SELECT * FROM sim_cards WHERE id = ?').get(wo.sim_id);
+  if (!card || card.status !== '使用中') return;
+  db.prepare("UPDATE sim_cards SET status = '已使用' WHERE id = ?").run(card.id);
+  simLog(card.id, actionLabel, actorId, `工单 ${wo.code} 终结，卡自动置为已使用`);
+}
+
+/** 工单作废时，把绑定的卡回退为已领用 */
+function rollbackSimCard(wo, actorId) {
+  if (!wo.sim_id) return;
+  const card = db.prepare('SELECT * FROM sim_cards WHERE id = ?').get(wo.sim_id);
+  if (!card || card.status !== '使用中') return;
+  db.prepare(`UPDATE sim_cards SET status = '已领用', workorder_id = NULL, used_at = NULL WHERE id = ?`)
+    .run(card.id);
+  simLog(card.id, '工单作废回退', actorId, `工单 ${wo.code} 作废，卡回退为已领用`);
+}
+
+function workorderDetail(wo) {
+  const logs = db.prepare(`
+    SELECT l.*, u.name AS actor_name FROM workorder_logs l
+    LEFT JOIN users u ON u.id = l.actor_id
+    WHERE l.workorder_id = ? ORDER BY l.id ASC
+  `).all(wo.id);
+  const photos = db.prepare('SELECT id, file_path, created_at FROM photos WHERE workorder_id = ? ORDER BY id ASC')
+    .all(wo.id)
+    .map((p) => ({ id: p.id, url: `/uploads/${path.basename(p.file_path)}`, createdAt: p.created_at }));
+  const sim = wo.sim_id
+    ? db.prepare('SELECT id, iccid, card_type, status FROM sim_cards WHERE id = ?').get(wo.sim_id)
+    : null;
+  const assignee = wo.assignee_id
+    ? db.prepare('SELECT id, name, phone FROM users WHERE id = ?').get(wo.assignee_id)
+    : null;
+  const creator = db.prepare('SELECT id, name FROM users WHERE id = ?').get(wo.created_by);
+  return { ...wo, assignee, creator, logs, photos, sim };
+}
+
+function workorderWhere(user, url) {
+  const clauses = [];
+  const args = [];
+  const q = url.searchParams;
+
+  if (isEngineer(user)) {
+    clauses.push('(w.assignee_id = ? OR (w.assignee_id IS NULL AND w.status = ?))');
+    args.push(user.id, '待处理');
+  }
+
+  const status = q.get('status');
+  if (status) { clauses.push('w.status = ?'); args.push(status); }
+  const category = q.get('category');
+  if (category) { clauses.push('w.category = ?'); args.push(category); }
+  const keyword = (q.get('keyword') || '').trim();
+  if (keyword) {
+    clauses.push('(w.code LIKE ? OR w.enterprise LIKE ? OR w.plate_no LIKE ? OR w.driver_name LIKE ?)');
+    const like = `%${keyword}%`;
+    args.push(like, like, like, like);
+  }
+  const customer = (q.get('customer') || '').trim();
+  if (customer) {
+    clauses.push('(w.customer_contact LIKE ? OR w.enterprise LIKE ?)');
+    args.push(`%${customer}%`, `%${customer}%`);
+  }
+  const dateFrom = q.get('dateFrom');
+  const dateTo = q.get('dateTo');
+  if (dateFrom) { clauses.push('w.order_date >= ?'); args.push(dateFrom); }
+  if (dateTo) { clauses.push('w.order_date <= ?'); args.push(dateTo); }
+  // 按完成日期筛选：completed_at / closed_at 都算完成日，统一折算北京时间
+  const doneFrom = q.get('doneFrom');
+  const doneTo = q.get('doneTo');
+  if (doneFrom || doneTo) {
+    const a = doneFrom || '0000-01-01';
+    const b = doneTo || '9999-12-31';
+    clauses.push(`(date(w.completed_at, '+8 hours') BETWEEN ? AND ? OR date(w.closed_at, '+8 hours') BETWEEN ? AND ?)`);
+    args.push(a, b, a, b);
+  }
+  const assigneeId = q.get('assigneeId');
+  if (assigneeId === 'public') clauses.push('w.assignee_id IS NULL');
+  else if (assigneeId) { clauses.push('w.assignee_id = ?'); args.push(Number(assigneeId)); }
+  const view = q.get('view');
+  if (view === 'public') {
+    clauses.push('w.assignee_id IS NULL AND w.status = ?');
+    args.push('待处理');
+  }
+  if (view === 'mine' && isEngineer(user)) {
+    clauses.push('w.assignee_id = ? AND w.status != ?');
+    args.push(user.id, '已完成');
+  }
+  if (view === 'pending') {
+    clauses.push('w.status = ?');
+    args.push('待处理');
+  }
+  if (view === 'done') clauses.push(`w.status IN ('已完成', '已关闭')`);
+
+  return { sql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', args };
+}
+
+function listWorkorders(user, url, withPaging = true) {
+  const { sql, args } = workorderWhere(user, url);
+  const rows = db.prepare(`
+    SELECT w.*, a.name AS assignee_name, c.name AS creator_name,
+           s.iccid AS sim_iccid
+    FROM workorders w
+    LEFT JOIN users a ON a.id = w.assignee_id
+    LEFT JOIN users c ON c.id = w.created_by
+    LEFT JOIN sim_cards s ON s.id = w.sim_id
+    ${sql}
+    ORDER BY w.id DESC
+  `).all(...args);
+  if (!withPaging) return rows;
+  const { page, pageSize } = U.pageParams(url);
+  return U.paginate(rows, page, pageSize);
+}
+
+function exportWorkorders(user, res, url) {
+  requireRole(user, ['客服', '系统管理员']);
+  const rows = listWorkorders(user, url, false);
+  const headers = [
+    { key: 'code', label: '工单编号' }, { key: 'order_date', label: '工单日期' },
+    { key: 'category', label: '类别' }, { key: 'status', label: '状态' },
+    { key: 'enterprise', label: '企业名称' }, { key: 'customer_contact', label: '客户联系人' },
+    { key: 'plate_no', label: '车牌号码' }, { key: 'driver_name', label: '司机' },
+    { key: 'driver_phone', label: '司机联系方式' }, { key: 'device_type', label: '设备类别' },
+    { key: 'requirement', label: '运维需求' }, { key: 'location', label: '维修地点' },
+    { key: 'feedback', label: '司机反馈' }, { key: 'process_note', label: '处理说明' },
+    { key: 'assignee_name', label: '处理工程师' }, { key: 'sim_iccid', label: '关联SIM卡' },
+    { key: 'completed_at', label: '完成时间' }, { key: 'closed_at', label: '关闭时间' },
+    { key: 'created_at', label: '创建时间' }
+  ];
+  U.sendCsv(res, `工单列表_${U.dateInCn()}.csv`, U.toCsv(headers, rows));
+}
+
+function createWorkorder(user, body) {
+  requireRole(user, ['客服', '系统管理员']);
+  const required = ['enterprise', 'plate_no', 'driver_name', 'driver_phone', 'device_type', 'requirement', 'category'];
+  const miss = U.missing(body, required);
+  if (miss.length) bad(`请填写完整：${miss.join('、')}`);
+  if (!['新装', '维护'].includes(body.category)) bad('工单类别只能是「新装」或「维护」');
+  const orderDate = body.order_date || U.dateInCn();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(orderDate)) bad('工单日期格式应为 YYYY-MM-DD');
+
+  let assigneeId = body.assignee_id ? Number(body.assignee_id) : null;
+  if (assigneeId) {
+    const engineer = db.prepare("SELECT * FROM users WHERE id = ? AND role = '安装工程师' AND active = 1").get(assigneeId);
+    if (!engineer) bad('指定的工程师不存在或已停用');
+  }
+
+  return tx(() => {
+    const code = nextCode(orderDate);
+    const result = insert('workorders', {
+      code,
+      order_date: orderDate,
+      category: body.category,
+      assignee_id: assigneeId,
+      enterprise: String(body.enterprise).trim(),
+      plate_no: String(body.plate_no).trim(),
+      driver_name: String(body.driver_name).trim(),
+      driver_phone: String(body.driver_phone).trim(),
+      customer_contact: body.customer_contact ? String(body.customer_contact).trim() : null,
+      device_type: String(body.device_type).trim(),
+      requirement: String(body.requirement).trim(),
+      location: body.location ? String(body.location).trim() : null,
+      remark: body.remark ? String(body.remark).trim() : null,
+      status: '待处理',
+      created_by: user.id,
+      created_at: U.now()
+    });
+    const id = Number(result.lastInsertRowid);
+    woLog(id, '创建工单', user.id,
+      assigneeId ? `指定工程师：${db.prepare('SELECT name FROM users WHERE id = ?').get(assigneeId).name}`
+        : '未指定工程师，进入公共待处理池');
+    return { id, code };
+  });
+}
+
+function patchWorkorder(user, wo, body) {
+  requireRole(user, ['客服', '系统管理员']);
+  if (!['待处理', '已接收任务'].includes(wo.status)) bad('仅待处理或已接收任务的工单可修改');
+  const allowed = ['enterprise', 'plate_no', 'driver_name', 'driver_phone', 'customer_contact',
+    'device_type', 'requirement', 'location', 'remark', 'category', 'assignee_id'];
+  const sets = [];
+  const args = [];
+  for (const key of allowed) {
+    if (!(key in body)) continue;
+    let value = body[key];
+    if (key === 'assignee_id') {
+      if (wo.status !== '待处理') bad('工单已被接收，不可再变更处理工程师');
+      if (value === '' || value === null) value = null;
+      else {
+        const engineer = db.prepare("SELECT id FROM users WHERE id = ? AND role = '安装工程师' AND active = 1").get(Number(value));
+        if (!engineer) bad('指定的工程师不存在或已停用');
+        value = Number(value);
+      }
+    } else if (key === 'category') {
+      if (!['新装', '维护'].includes(value)) bad('工单类别不合法');
+    } else {
+      value = value === null || value === '' ? null : String(value).trim();
+    }
+    sets.push(`${key} = ?`);
+    args.push(value);
+  }
+  if (!sets.length) bad('没有需要更新的字段');
+  return tx(() => {
+    db.prepare(`UPDATE workorders SET ${sets.join(', ')} WHERE id = ?`).run(...args, wo.id);
+    woLog(wo.id, '修改工单', user.id, `更新字段：${sets.map((s) => s.split(' ')[0]).join('、')}`);
+    return { id: wo.id };
+  });
+}
+
+/** 公共池领取：条件 UPDATE 以影响行数判定，SQLite 单写串行保证先到先得 */
+function claimWorkorder(user, wo) {
+  if (!isEngineer(user)) forbidden('仅安装工程师可领取工单');
+  if (wo.status !== '待处理') throw new ApiError(409, `工单当前状态为「${wo.status}」，不可领取`);
+  if (wo.assignee_id !== null) throw new ApiError(409, '该工单已被其他工程师领取，请刷新列表');
+  return tx(() => {
+    const r = db.prepare(`
+      UPDATE workorders SET assignee_id = ?, received_at = NULL
+      WHERE id = ? AND assignee_id IS NULL AND status = '待处理'
+    `).run(user.id, wo.id);
+    if (Number(r.changes) !== 1) {
+      throw new ApiError(409, '手慢了一步，该工单已被其他工程师领取');
+    }
+    woLog(wo.id, '领取公共池工单', user.id, `工程师 ${user.name} 领取成功`);
+    return { id: wo.id, assigneeId: user.id };
+  });
+}
+
+function assertMine(user, wo) {
+  if (!isEngineer(user)) forbidden('仅安装工程师可处理工单');
+  if (wo.assignee_id !== user.id) forbidden('该工单未指派给您，请先领取或由客服指派');
+}
+
+function receiveWorkorder(user, wo, body) {
+  assertMine(user, wo);
+  if (wo.status !== '待处理') bad(`仅「待处理」工单可接收，当前为「${wo.status}」`);
+  if (U.missing(body, ['feedback']).length) bad('请填写与司机沟通后的反馈');
+  return tx(() => {
+    db.prepare(`UPDATE workorders SET status = '已接收任务', feedback = ?, received_at = ? WHERE id = ? AND status = '待处理'`)
+      .run(String(body.feedback).trim(), U.now(), wo.id);
+    woLog(wo.id, '接收工单', user.id, '确认需要上门，状态：已接收任务');
+    return { id: wo.id, status: '已接收任务' };
+  });
+}
+
+function closeWorkorder(user, wo, body) {
+  assertMine(user, wo);
+  if (wo.status !== '待处理') bad(`仅「待处理」工单可结束，当前为「${wo.status}」`);
+  const note = body.process_note ? String(body.process_note).trim() : '电话沟通后确认无需上门';
+  return tx(() => {
+    db.prepare(`UPDATE workorders SET status = '已关闭', closed_at = ?, process_note = ?, feedback = COALESCE(feedback, ?) WHERE id = ?`)
+      .run(U.now(), note, body.feedback ? String(body.feedback).trim() : null, wo.id);
+    woLog(wo.id, '不需要上门', user.id, `远程处理结束：${note}`);
+    finishSimCard(wo, user.id, '工单结束');
+    return { id: wo.id, status: '已关闭' };
+  });
+}
+
+function cancelWorkorder(user, wo, body) {
+  requireRole(user, ['客服', '系统管理员']);
+  if (['已完成', '已取消'].includes(wo.status)) bad('已完成或已取消的工单不可作废');
+  if (U.missing(body, ['reason']).length) bad('请填写作废原因');
+  return tx(() => {
+    db.prepare(`UPDATE workorders SET status = '已取消', cancel_reason = ?, cancelled_at = ? WHERE id = ?`)
+      .run(String(body.reason).trim(), U.now(), wo.id);
+    woLog(wo.id, '作废工单', user.id, String(body.reason).trim());
+    rollbackSimCard(wo, user.id);
+    return { id: wo.id, status: '已取消' };
+  });
+}
+
+function completeWorkorder(user, wo, body) {
+  assertMine(user, wo);
+  if (wo.status !== '已接收任务') bad(`仅「已接收任务」工单可完成，当前为「${wo.status}」`);
+  const photoCount = db.prepare('SELECT COUNT(*) AS c FROM photos WHERE workorder_id = ?').get(wo.id).c;
+  if (photoCount < 1) bad('请先上传至少 1 张现场照片再完成工单');
+  return tx(() => {
+    db.prepare(`UPDATE workorders SET status = '已完成', completed_at = ?, process_note = ? WHERE id = ? AND status = '已接收任务'`)
+      .run(U.now(), body.process_note ? String(body.process_note).trim() : '现场处理完成', wo.id);
+    woLog(wo.id, '完成工单', user.id, `上传照片 ${photoCount} 张，任务完成`);
+    finishSimCard(wo, user.id, '工单完成');
+    return { id: wo.id, status: '已完成' };
+  });
+}
+
+function addPhoto(user, wo, body) {
+  assertMine(user, wo);
+  if (!['待处理', '已接收任务'].includes(wo.status)) bad('当前工单状态不允许上传照片');
+  const count = db.prepare('SELECT COUNT(*) AS c FROM photos WHERE workorder_id = ?').get(wo.id).c;
+  if (count >= 9) bad('单个工单最多上传 9 张照片');
+  const m = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/.exec(String(body.image || ''));
+  if (!m) bad('照片格式不正确，仅支持 JPG / PNG');
+  const buffer = Buffer.from(m[2], 'base64');
+  if (buffer.length > 6 * 1024 * 1024) bad('单张照片不能超过 6MB');
+  const ext = m[1] === 'png' ? '.png' : '.jpg';
+  const filename = `wo${wo.id}-${crypto.randomBytes(8).toString('hex')}${ext}`;
+  fs.writeFileSync(path.join(UPLOAD_DIR, filename), buffer);
+  const result = insert('photos', {
+    workorder_id: wo.id, file_path: path.join(UPLOAD_DIR, filename), created_at: U.now()
+  });
+  woLog(wo.id, '上传照片', user.id, `第 ${count + 1} 张现场照片`);
+  return { id: Number(result.lastInsertRowid), url: `/uploads/${filename}` };
+}
+
+/** ICCID 后 4 位匹配：仅在本人名下、状态为「已领用」的卡中查找 */
+function useSimOnWorkorder(user, wo, body) {
+  assertMine(user, wo);
+  if (!['待处理', '已接收任务'].includes(wo.status)) bad('当前工单状态不允许使用 SIM 卡');
+  if (wo.sim_id) bad('该工单已绑定 SIM 卡，请先解绑再重新选择');
+
+  const list = db.prepare(`
+    SELECT * FROM sim_cards
+    WHERE holder_id = ? AND status = '已领用' AND pending_return = 0
+  `).all(user.id);
+  if (!list.length) bad('您名下没有可使用的 SIM 卡，请先由客服登记领用');
+
+  const last4 = body.last4 ? String(body.last4).trim() : '';
+  const iccid = body.iccid ? String(body.iccid).trim() : '';
+  let matched;
+  if (iccid) {
+    matched = list.filter((c) => c.iccid === iccid);
+  } else {
+    if (!/^\d{4}$/.test(last4)) bad('请输入 ICCID 后 4 位数字');
+    matched = list.filter((c) => c.iccid.slice(-4) === last4);
+  }
+  if (!matched.length) bad('未找到匹配的 SIM 卡，请核对卡号后 4 位');
+  if (matched.length > 1) {
+    throw new ApiError(409, '后 4 位匹配到多张卡，请选择具体卡号', {
+      candidates: matched.map((c) => ({ id: c.id, iccid: U.maskIccid(c.iccid), fullIccid: c.iccid, cardType: c.card_type }))
+    });
+  }
+  const card = matched[0];
+  return tx(() => {
+    const r = db.prepare(`
+      UPDATE sim_cards SET status = '使用中', workorder_id = ?, used_at = ?
+      WHERE id = ? AND status = '已领用' AND holder_id = ?
+    `).run(wo.id, U.now(), card.id, user.id);
+    if (Number(r.changes) !== 1) throw new ApiError(409, '该卡状态已变化，请刷新后重试');
+    db.prepare('UPDATE workorders SET sim_id = ? WHERE id = ?').run(card.id, wo.id);
+    woLog(wo.id, '使用 SIM 卡', user.id, `ICCID 后 4 位 ${card.iccid.slice(-4)}`);
+    simLog(card.id, '工单使用', user.id, `关联工单 ${wo.code}`);
+    return { simId: card.id, iccid: U.maskIccid(card.iccid), last4: card.iccid.slice(-4) };
+  });
+}
+
+function releaseSimFromWorkorder(user, wo) {
+  assertMine(user, wo);
+  if (!wo.sim_id) bad('该工单未绑定 SIM 卡');
+  if (!['待处理', '已接收任务'].includes(wo.status)) bad('当前工单状态不允许解绑 SIM 卡');
+  const card = getSim(wo.sim_id);
+  if (card.status !== '使用中') bad('该卡当前状态不允许解绑');
+  return tx(() => {
+    db.prepare(`UPDATE sim_cards SET status = '已领用', workorder_id = NULL, used_at = NULL WHERE id = ?`)
+      .run(card.id);
+    db.prepare('UPDATE workorders SET sim_id = NULL WHERE id = ?').run(wo.id);
+    woLog(wo.id, '解绑 SIM 卡', user.id, `ICCID 后 4 位 ${card.iccid.slice(-4)}`);
+    simLog(card.id, '取消使用', user.id, `从工单 ${wo.code} 解绑`);
+    return { id: wo.id };
+  });
+}
+
+/** ---------------- SIM 卡 ---------------- */
+
+function listSimCards(user, url, withPaging = true) {
+  const q = url.searchParams;
+  const clauses = [];
+  const args = [];
+  if (isEngineer(user)) { clauses.push('s.holder_id = ?'); args.push(user.id); }
+  const status = q.get('status');
+  if (status) { clauses.push('s.status = ?'); args.push(status); }
+  const cardType = q.get('cardType');
+  if (cardType) { clauses.push('s.card_type = ?'); args.push(cardType); }
+  const holderId = q.get('holderId');
+  if (holderId) { clauses.push('s.holder_id = ?'); args.push(Number(holderId)); }
+  const keyword = (q.get('keyword') || '').trim();
+  if (keyword) {
+    clauses.push('(s.iccid LIKE ? OR s.imei LIKE ? OR s.batch_no LIKE ?)');
+    args.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
+  }
+  const sql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = db.prepare(`
+    SELECT s.*, h.name AS holder_name, w.code AS workorder_code
+    FROM sim_cards s
+    LEFT JOIN users h ON h.id = s.holder_id
+    LEFT JOIN workorders w ON w.id = s.workorder_id
+    ${sql} ORDER BY s.id DESC
+  `).all(...args).map((r) => ({ ...r, iccidMasked: U.maskIccid(r.iccid) }));
+  if (!withPaging) return rows;
+  const { page, pageSize } = U.pageParams(url);
+  return U.paginate(rows, page, pageSize);
+}
+
+function exportSimCards(user, res, url) {
+  requireRole(user, ['客服', '系统管理员']);
+  const rows = listSimCards(user, url, false);
+  const headers = [
+    { key: 'iccid', label: 'ICCID' }, { key: 'imei', label: '关联设备IMEI' },
+    { key: 'card_type', label: '卡类别' }, { key: 'carrier', label: '运营商' },
+    { key: 'status', label: '状态' }, { key: 'purchase_date', label: '采购日期' },
+    { key: 'batch_no', label: '批次号' }, { key: 'holder_name', label: '领用工程师' },
+    { key: 'issued_at', label: '领用时间' }, { key: 'workorder_code', label: '关联工单' },
+    { key: 'used_at', label: '使用时间' }, { key: 'cancelled_at', label: '注销时间' },
+    { key: 'cancel_reason', label: '注销原因' }, { key: 'remark', label: '备注' }
+  ];
+  U.sendCsv(res, `SIM卡台账_${U.dateInCn()}.csv`, U.toCsv(headers, rows));
+}
+
+function normalizeCard(raw, index) {
+  const iccid = String(raw.iccid || '').trim();
+  if (!/^\d{6,22}$/.test(iccid)) bad(`第 ${index + 1} 张卡的 ICCID 不合法（应为 6~22 位数字）`);
+  const cardType = String(raw.card_type || raw.cardType || '').trim();
+  if (!cardType) bad(`第 ${index + 1} 张卡缺少卡类别`);
+  const purchaseDate = raw.purchase_date || U.dateInCn();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate)) bad(`第 ${index + 1} 张卡的采购日期格式不正确`);
+  return {
+    iccid,
+    imei: raw.imei ? String(raw.imei).trim() : null,
+    card_type: cardType,
+    carrier: raw.carrier ? String(raw.carrier).trim() : null,
+    purchase_date: purchaseDate,
+    batch_no: raw.batch_no ? String(raw.batch_no).trim() : null,
+    remark: raw.remark ? String(raw.remark).trim() : null
+  };
+}
+
+function createSimCard(user, body) {
+  requireRole(user, ['客服', '系统管理员']);
+  const card = normalizeCard(body, 0);
+  if (db.prepare('SELECT id FROM sim_cards WHERE iccid = ?').get(card.iccid)) bad('该 ICCID 已存在，请勿重复录入');
+  return tx(() => {
+    const r = insert('sim_cards', { ...card, status: '在库', created_at: U.now() });
+    simLog(Number(r.lastInsertRowid), '采购入库', user.id, `卡类别：${card.card_type}`);
+    return { id: Number(r.lastInsertRowid) };
+  });
+}
+
+function importSimCards(user, body) {
+  requireRole(user, ['客服', '系统管理员']);
+  const list = Array.isArray(body.cards) ? body.cards : [];
+  if (!list.length) bad('请提供至少一张 SIM 卡');
+  if (list.length > 500) bad('单次最多导入 500 张');
+  const cards = list.map(normalizeCard);
+  return tx(() => {
+    const seen = new Set();
+    for (const c of cards) {
+      if (seen.has(c.iccid)) bad(`批次内 ICCID 重复：${c.iccid}`);
+      seen.add(c.iccid);
+      if (db.prepare('SELECT id FROM sim_cards WHERE iccid = ?').get(c.iccid)) {
+        bad(`ICCID 已存在：${c.iccid}（整批已回滚）`);
+      }
+    }
+    const ids = [];
+    for (const c of cards) {
+      const r = insert('sim_cards', { ...c, status: '在库', created_at: U.now() });
+      const id = Number(r.lastInsertRowid);
+      ids.push(id);
+      simLog(id, '批量采购入库', user.id, `批次：${c.batch_no || '-'}`);
+    }
+    return { count: ids.length, ids };
+  });
+}
+
+function issueSimCards(user, body) {
+  requireRole(user, ['客服', '系统管理员']);
+  const ids = (body.ids || []).map(Number).filter(Boolean);
+  if (!ids.length) bad('请选择要领用的 SIM 卡');
+  const holderId = Number(body.holderId);
+  const holder = db.prepare("SELECT * FROM users WHERE id = ? AND role = '安装工程师' AND active = 1").get(holderId);
+  if (!holder) bad('请选择在职的安装工程师');
+  return tx(() => {
+    for (const id of ids) {
+      const card = getSim(id);
+      if (card.status !== '在库') bad(`ICCID ${U.maskIccid(card.iccid)} 当前为「${card.status}」，不可领用`);
+      const r = db.prepare(`UPDATE sim_cards SET status = '已领用', holder_id = ?, issued_at = ?, issued_by = ?, pending_return = 0 WHERE id = ? AND status = '在库'`)
+        .run(holderId, U.now(), user.id, id);
+      if (Number(r.changes) !== 1) throw new ApiError(409, '领用过程中卡状态发生变化，请重试');
+      simLog(id, '领用登记', user.id, `领用给 ${holder.name}`);
+    }
+    return { count: ids.length, holderName: holder.name };
+  });
+}
+
+function returnSimCards(user, body) {
+  if (!isEngineer(user)) forbidden('仅安装工程师可交回 SIM 卡');
+  const ids = (body.ids || []).map(Number).filter(Boolean);
+  if (!ids.length) bad('请选择要交回的 SIM 卡');
+  return tx(() => {
+    for (const id of ids) {
+      const card = getSim(id);
+      if (card.holder_id !== user.id) forbidden('只能交回本人名下的 SIM 卡');
+      if (card.status !== '已领用') bad(`ICCID ${U.maskIccid(card.iccid)} 当前为「${card.status}」，不可交回`);
+      db.prepare('UPDATE sim_cards SET pending_return = 1 WHERE id = ?').run(id);
+      simLog(id, '申请交回', user.id, '等待客服确认回收');
+    }
+    return { count: ids.length };
+  });
+}
+
+function confirmReturnSimCards(user, body) {
+  requireRole(user, ['客服', '系统管理员']);
+  const ids = (body.ids || []).map(Number).filter(Boolean);
+  if (!ids.length) bad('请选择要确认回收的 SIM 卡');
+  return tx(() => {
+    for (const id of ids) {
+      const card = getSim(id);
+      if (!card.pending_return || card.status !== '已领用') bad('该卡不在待回收状态');
+      db.prepare(`UPDATE sim_cards SET status = '在库', holder_id = NULL, issued_at = NULL, issued_by = NULL, pending_return = 0 WHERE id = ?`)
+        .run(id);
+      simLog(id, '回收确认', user.id, `由 ${card.holder_id || '工程师'} 交回，已重新入库`);
+    }
+    return { count: ids.length };
+  });
+}
+
+function cancelSimCard(user, body) {
+  requireRole(user, ['客服', '系统管理员']);
+  const id = Number(body.id);
+  if (!id) bad('请选择要注销的 SIM 卡');
+  const card = getSim(id);
+  if (card.status === '已注销') bad('该卡已注销');
+  if (card.status === '使用中') bad('该卡正在工单中使用，需先解绑或等工单终结后再注销');
+  return tx(() => {
+    db.prepare(`UPDATE sim_cards SET status = '已注销', cancelled_at = ?, cancel_reason = ?, holder_id = NULL, pending_return = 0 WHERE id = ?`)
+      .run(U.now(), body.reason ? String(body.reason).trim() : '不再使用', id);
+    simLog(id, '注销登记', user.id, body.reason ? String(body.reason).trim() : '不再使用');
+    return { id };
+  });
+}
+
+function myAvailableSims(user) {
+  return db.prepare(`
+    SELECT id, iccid, card_type, status, pending_return FROM sim_cards
+    WHERE holder_id = ? AND status = '已领用'
+    ORDER BY id DESC
+  `).all(user.id).map((c) => ({ ...c, iccidMasked: U.maskIccid(c.iccid), last4: c.iccid.slice(-4) }));
+}
+
+/** ---------------- 用户 / 字典 / 统计 ---------------- */
+
+function listUsers(user) {
+  requireRole(user, ['系统管理员', '客服']);
+  return db.prepare('SELECT id, phone, name, role, active, must_change, created_at FROM users ORDER BY id')
+    .all().map((u) => ({ ...u, active: !!u.active, mustChange: !!u.must_change }));
+}
+
+function createUser(user, body) {
+  requireRole(user, ['系统管理员']);
+  const miss = U.missing(body, ['phone', 'name', 'role']);
+  if (miss.length) bad(`请填写完整：${miss.join('、')}`);
+  const phone = String(body.phone).trim();
+  if (!/^1\d{10}$/.test(phone)) bad('手机号格式不正确');
+  if (!['客服', '安装工程师', '系统管理员'].includes(body.role)) bad('角色不合法');
+  if (db.prepare('SELECT id FROM users WHERE phone = ?').get(phone)) bad('该手机号已存在');
+  const r = insert('users', {
+    phone, name: String(body.name).trim(), role: body.role,
+    password_hash: U.hashPassword(U.defaultPassword(phone)),
+    active: 1, must_change: 1, created_at: U.now()
+  });
+  return { id: Number(r.lastInsertRowid), defaultPassword: U.defaultPassword(phone) };
+}
+
+/** 停用工程师时，名下待处理工单自动退回公共池（PRD 4.2 / TC-14） */
+function toggleUser(user, id, body) {
+  requireRole(user, ['系统管理员']);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) notFound('用户不存在');
+  if (target.id === user.id) bad('不能停用自己的账号');
+  const next = body.active === undefined ? (target.active ? 0 : 1) : (body.active ? 1 : 0);
+  return tx(() => {
+    db.prepare('UPDATE users SET active = ? WHERE id = ?').run(next, id);
+    let returned = 0;
+    if (!next && target.role === '安装工程师') {
+      const pending = db.prepare("SELECT id, code FROM workorders WHERE assignee_id = ? AND status = '待处理'").all(id);
+      for (const wo of pending) {
+        db.prepare("UPDATE workorders SET assignee_id = NULL WHERE id = ? AND status = '待处理'").run(wo.id);
+        woLog(wo.id, '退回公共池', user.id, `工程师 ${target.name} 账号停用，工单自动退回公共池`);
+      }
+      returned = pending.length;
+      // 名下已领用但未使用的卡保留，由客服后续处理；会话立即失效
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    }
+    return { id, active: !!next, returnedWorkorders: returned };
+  });
+}
+
+function getStats(user) {
+  const statusRows = db.prepare('SELECT status, COUNT(*) AS c FROM workorders GROUP BY status').all();
+  const byStatus = Object.fromEntries(statusRows.map((r) => [r.status, r.c]));
+  const total = statusRows.reduce((s, r) => s + r.c, 0);
+  const done = (byStatus['已完成'] || 0) + (byStatus['已关闭'] || 0);
+  const duration = db.prepare(`
+    SELECT AVG((julianday(completed_at) - julianday(received_at)) * 24) AS hours
+    FROM workorders WHERE completed_at IS NOT NULL AND received_at IS NOT NULL
+  `).get().hours;
+  const simRows = db.prepare('SELECT status, COUNT(*) AS c FROM sim_cards GROUP BY status').all();
+  const bySimStatus = Object.fromEntries(simRows.map((r) => [r.status, r.c]));
+  const byCategory = Object.fromEntries(
+    db.prepare('SELECT category, COUNT(*) AS c FROM workorders GROUP BY category').all().map((r) => [r.category, r.c])
+  );
+  const recent = db.prepare(`
+    SELECT w.code, w.enterprise, w.status, w.completed_at, w.closed_at, a.name AS assignee_name
+    FROM workorders w LEFT JOIN users a ON a.id = w.assignee_id
+    ORDER BY w.id DESC LIMIT 8
+  `).all();
+  return {
+    workorders: {
+      total, byStatus, byCategory,
+      done,
+      completionRate: total ? Math.round((done / total) * 1000) / 10 : 0,
+      avgProcessHours: duration ? Math.round(duration * 10) / 10 : 0,
+      pendingPool: db.prepare("SELECT COUNT(*) AS c FROM workorders WHERE assignee_id IS NULL AND status = '待处理'").get().c
+    },
+    simCards: {
+      total: simRows.reduce((s, r) => s + r.c, 0),
+      byStatus: bySimStatus,
+      pendingReturn: db.prepare('SELECT COUNT(*) AS c FROM sim_cards WHERE pending_return = 1').get().c
+    },
+    recent
+  };
+}
+
+function getMeta(user) {
+  const dictRows = db.prepare('SELECT type, value FROM dicts ORDER BY id').all();
+  const dicts = { deviceType: [], cardType: [] };
+  for (const d of dictRows) {
+    if (d.type === 'device_type') dicts.deviceType.push(d.value);
+    if (d.type === 'card_type') dicts.cardType.push(d.value);
+  }
+  const engineers = db.prepare("SELECT id, name, phone, active FROM users WHERE role = '安装工程师' AND active = 1 ORDER BY id").all();
+  const overview = {
+    myPending: db.prepare("SELECT COUNT(*) AS c FROM workorders WHERE assignee_id = ? AND status = '待处理'").get(user.id).c,
+    myProcessing: db.prepare("SELECT COUNT(*) AS c FROM workorders WHERE assignee_id = ? AND status = '已接收任务'").get(user.id).c,
+    publicPool: db.prepare("SELECT COUNT(*) AS c FROM workorders WHERE assignee_id IS NULL AND status = '待处理'").get().c,
+    totalPending: db.prepare("SELECT COUNT(*) AS c FROM workorders WHERE status = '待处理'").get().c,
+    pendingReturn: db.prepare('SELECT COUNT(*) AS c FROM sim_cards WHERE pending_return = 1').get().c,
+    simInStock: db.prepare("SELECT COUNT(*) AS c FROM sim_cards WHERE status = '在库'").get().c
+  };
+  return { user: publicUser(user), dicts, engineers, overview, mySims: isEngineer(user) ? myAvailableSims(user) : [] };
+}
+
+function addDict(user, body) {
+  requireRole(user, ['系统管理员']);
+  const type = body.type;
+  const value = String(body.value || '').trim();
+  if (!['device_type', 'card_type'].includes(type) || !value) bad('字典类型或取值不合法');
+  if (db.prepare('SELECT id FROM dicts WHERE type = ? AND value = ?').get(type, value)) bad('该取值已存在');
+  const r = insert('dicts', { type, value });
+  return { id: Number(r.lastInsertRowid) };
+}
+
+/** ---------------- 认证 ---------------- */
+
+function login(req, res, body) {
+  const phone = String(body.phone || '').trim();
+  const password = String(body.password || '');
+  if (!/^1\d{10}$/.test(phone)) bad('请输入正确的手机号');
+  const record = loginFails.get(phone);
+  if (record && record.until > Date.now()) {
+    throw new ApiError(429, `密码连续错误 ${MAX_FAILS} 次，账号已锁定，请 ${Math.ceil((record.until - Date.now()) / 60000)} 分钟后重试`);
+  }
+  const user = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
+  if (!user || !U.verifyPassword(password, user.password_hash)) {
+    const fails = (record && record.until <= Date.now() ? 0 : (record ? record.count : 0)) + 1;
+    loginFails.set(phone, { count: fails, until: fails >= MAX_FAILS ? Date.now() + LOCK_MINUTES * 60000 : 0 });
+    bad(`手机号或密码错误（剩余尝试 ${Math.max(0, MAX_FAILS - fails)} 次）`);
+  }
+  if (!user.active) forbidden('账号已停用，请联系管理员');
+  loginFails.delete(phone);
+  const token = U.newToken();
+  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .run(token, user.id, U.now(), U.addMinutes(SESSION_MINUTES));
+  U.ok(res, { token, user: publicUser(user) });
+}
+
+function logout(req, user) {
+  const token = (req.headers.authorization || '').slice(7).trim();
+  db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  return { ok: true };
+}
+
+function changePassword(user, body) {
+  const oldPwd = String(body.oldPassword || '');
+  const newPwd = String(body.newPassword || '');
+  if (!U.verifyPassword(oldPwd, user.password_hash)) bad('原密码不正确');
+  if (!/^.{6,32}$/.test(newPwd)) bad('新密码长度需为 6~32 位');
+  if (newPwd === oldPwd) bad('新密码不能与原密码相同');
+  db.prepare('UPDATE users SET password_hash = ?, must_change = 0 WHERE id = ?')
+    .run(U.hashPassword(newPwd), user.id);
+  return { changed: true };
+}
+
+/** ---------------- 路由分发 ---------------- */
+
+async function handleApi(req, res, url) {
+  const parts = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
+  const method = req.method.toUpperCase();
+  const group = parts[0] || '';
+
+  try {
+    if (group === 'health' && method === 'GET') {
+      db.prepare('SELECT 1 AS ok').get();
+      return U.ok(res, { status: 'ok', service: '德行工单管理平台', time: U.now(), db: 'ok' });
+    }
+
+    if (group === 'auth' && parts[1] === 'login' && method === 'POST') {
+      return login(req, res, await U.readBody(req));
+    }
+
+    const user = requireUser(req);
+
+    if (group === 'auth') {
+      if (parts[1] === 'me' && method === 'GET') return U.ok(res, { user: publicUser(user) });
+      if (parts[1] === 'logout' && method === 'POST') return U.ok(res, logout(req, user));
+      if (parts[1] === 'password' && method === 'POST') return U.ok(res, changePassword(user, await U.readBody(req)));
+    }
+
+    if (group === 'meta' && method === 'GET') return U.ok(res, getMeta(user));
+
+    if (group === 'stats' && method === 'GET') return U.ok(res, getStats(user));
+
+    if (group === 'dicts' && method === 'POST') return U.ok(res, addDict(user, await U.readBody(req)));
+
+    if (group === 'users') {
+      if (method === 'GET' && !parts[1]) return U.ok(res, listUsers(user));
+      if (method === 'POST' && !parts[1]) return U.ok(res, createUser(user, await U.readBody(req)));
+      if (method === 'POST' && parts[2] === 'toggle') return U.ok(res, toggleUser(user, Number(parts[1]), await U.readBody(req)));
+    }
+
+    if (group === 'workorders') {
+      if (parts[1] === 'export' && method === 'GET') return exportWorkorders(user, res, url);
+      if (!parts[1] && method === 'GET') return U.ok(res, listWorkorders(user, url));
+      if (!parts[1] && method === 'POST') return U.ok(res, createWorkorder(user, await U.readBody(req)));
+
+      const id = Number(parts[1]);
+      if (!id) notFound('工单不存在');
+      const wo = getWorkorder(id);
+      // 领取动作需走到条件 UPDATE 才能给出「已被他人领取」的准确 409；
+      // 此处仅对待处理工单放宽可见性，不返回任何工单内容。
+      const claimAttempt = parts[2] === 'claim' && method === 'POST';
+      if (!canSeeWorkorder(user, wo) && !(claimAttempt && isEngineer(user) && wo.status === '待处理')) {
+        forbidden('无权查看该工单');
+      }
+      const body = method === 'POST' || method === 'PATCH' || method === 'PUT' ? await U.readBody(req) : {};
+
+      if (!parts[2] && method === 'GET') return U.ok(res, workorderDetail(wo));
+      if (!parts[2] && method === 'PATCH') return U.ok(res, patchWorkorder(user, wo, body));
+
+      const action = parts[2];
+      if (method === 'POST') {
+        if (action === 'claim') return U.ok(res, claimWorkorder(user, wo));
+        if (action === 'receive') return U.ok(res, receiveWorkorder(user, wo, body));
+        if (action === 'close') return U.ok(res, closeWorkorder(user, wo, body));
+        if (action === 'cancel') return U.ok(res, cancelWorkorder(user, wo, body));
+        if (action === 'complete') return U.ok(res, completeWorkorder(user, wo, body));
+        if (action === 'photos') return U.ok(res, addPhoto(user, wo, body));
+        if (action === 'use-sim') return U.ok(res, useSimOnWorkorder(user, wo, body));
+        if (action === 'release-sim') return U.ok(res, releaseSimFromWorkorder(user, wo));
+      }
+    }
+
+    if (group === 'simcards') {
+      if (parts[1] === 'export' && method === 'GET') return exportSimCards(user, res, url);
+      if (parts[1] === 'mine' && method === 'GET') return U.ok(res, myAvailableSims(user));
+      if (!parts[1] && method === 'GET') return U.ok(res, listSimCards(user, url));
+      if (!parts[1] && method === 'POST') return U.ok(res, createSimCard(user, await U.readBody(req)));
+      if (parts[1] === 'import' && method === 'POST') return U.ok(res, importSimCards(user, await U.readBody(req)));
+      if (parts[1] === 'issue' && method === 'POST') return U.ok(res, issueSimCards(user, await U.readBody(req)));
+      if (parts[1] === 'return' && method === 'POST') return U.ok(res, returnSimCards(user, await U.readBody(req)));
+      if (parts[1] === 'confirm-return' && method === 'POST') return U.ok(res, confirmReturnSimCards(user, await U.readBody(req)));
+      if (parts[1] === 'cancel' && method === 'POST') return U.ok(res, cancelSimCard(user, await U.readBody(req)));
+    }
+
+    throw new ApiError(404, `接口不存在：${method} ${url.pathname}`);
+  } catch (err) {
+    const status = err instanceof ApiError ? err.status : 500;
+    if (status === 500) console.error('[api error]', err);
+    return U.fail(res, status, err.message || '服务器内部错误', err.extra || {});
+  }
+}
+
+module.exports = { handleApi };

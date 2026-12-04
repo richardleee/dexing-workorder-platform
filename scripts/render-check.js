@@ -1,0 +1,109 @@
+'use strict';
+
+/**
+ * 前端视图模板渲染自检（Node vm 沙箱，无需浏览器）
+ * 运行：node scripts/render-check.js
+ * 目的：在提交前捕获模板字符串中的未定义变量、缺失字段、占位值残留。
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const sandbox = { console, Date, Math, Number, String, Object, Array, JSON, RegExp };
+sandbox.window = sandbox; // 浏览器中 window.UI 即全局 UI，沙箱中需显式对齐
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'views.js'), 'utf8'), sandbox);
+const V = sandbox.window.Views;
+
+const ts = new Date().toISOString();
+const meta = {
+  user: { id: 1, name: '张敏', role: '客服', phone: '13800138001' },
+  dicts: { deviceType: ['定位终端', '车载视频终端'], cardType: ['小流量卡', '全网卡'] },
+  engineers: [{ id: 2, name: '李工', phone: '13800138002' }, { id: 3, name: '王工', phone: '13800138003' }],
+  overview: { myPending: 1, myProcessing: 2, publicPool: 3, totalPending: 4, pendingReturn: 1, simInStock: 5 },
+  mySims: []
+};
+const stats = {
+  workorders: {
+    total: 5, byStatus: { '待处理': 2, '已完成': 3 }, byCategory: { '新装': 3, '维护': 2 },
+    done: 3, completionRate: 60, avgProcessHours: 4.2, pendingPool: 1
+  },
+  simCards: { total: 10, byStatus: { '在库': 5, '已领用': 3 }, pendingReturn: 1 },
+  recent: [{
+    code: 'WO-20261204-0001', enterprise: '测试企业', status: '已完成',
+    assignee_name: '李工', completed_at: ts, closed_at: null
+  }]
+};
+const state = {
+  filters: {
+    wo: { tab: '', keyword: '', customer: '', category: '', status: '', doneFrom: '', doneTo: '', assigneeId: '', page: 1, pageSize: 20 },
+    sim: { tab: '', keyword: '', cardType: '', holderId: '', page: 1, pageSize: 20 }
+  }
+};
+const wo = {
+  id: 1, code: 'WO-20261204-0001', order_date: '2026-12-04', category: '新装', assignee_id: 2,
+  enterprise: '测试企业', plate_no: '粤BD12345', driver_name: '陈师傅', driver_phone: '13800138101',
+  customer_contact: '陈经理', device_type: '定位终端', requirement: '安装调试', location: '深圳', remark: '',
+  status: '已接收任务', feedback: '司机反馈测试', process_note: '', cancel_reason: null,
+  sim_id: 8, received_at: ts, completed_at: null, closed_at: null, cancelled_at: null,
+  created_by: 1, created_at: ts,
+  assignee: { id: 2, name: '李工', phone: '13800138002' },
+  creator: { id: 1, name: '张敏' },
+  logs: [{ action: '创建工单', actor_name: '张敏', detail: '未指定工程师', created_at: ts }],
+  photos: [{ id: 1, url: '/uploads/a.jpg', createdAt: ts }],
+  sim: { id: 8, iccid: '89860012345678900008', card_type: '全网卡', status: '使用中' }
+};
+const woData = { list: [{ ...wo, assignee_name: '李工', sim_iccid: wo.sim.iccid }], total: 1, page: 1, pageSize: 20 };
+const simData = {
+  list: [{
+    id: 8, iccid: '89860012345678900008', iccidMasked: '898600********0008',
+    card_type: '全网卡', carrier: '移动', imei: '86100000000000001', status: '使用中',
+    holder_id: 2, holder_name: '李工', issued_at: ts, purchase_date: '2026-12-03',
+    batch_no: 'BATCH-001', workorder_code: wo.code, pending_return: 0
+  }], total: 1, page: 1, pageSize: 20
+};
+const users = [{
+  id: 1, name: '张敏', phone: '13800138001', role: '客服',
+  active: true, mustChange: true, created_at: ts
+}];
+
+const cases = [
+  ['dashboard', () => V.dashboard(meta, stats)],
+  ['workorders', () => V.workorders(state, woData, meta)],
+  ['workorderNew', () => V.workorderNew(meta)],
+  ['workorderDetail', () => V.workorderDetail(wo, meta)],
+  ['simcards', () => V.simcards(state, simData, meta)],
+  ['stats', () => V.stats(stats)],
+  ['users', () => V.users(users)],
+  // 模态框模板，签名与 app.js 中的真实调用保持一致
+  ['modal:password', () => V.modals.password()],
+  ['modal:simCreate', () => V.modals.simCreate(meta)],
+  ['modal:simImport', () => V.modals.simImport()],
+  ['modal:issue', () => V.modals.issue(meta, 2)],
+  ['modal:cancelSim', () => V.modals.cancelSim(2)],
+  ['modal:cancelWo', () => V.modals.cancelWo()],
+  ['modal:noVisit', () => V.modals.noVisit()],
+  ['modal:userCreate', () => V.modals.userCreate()],
+  ['modal:dictCreate', () => V.modals.dictCreate()],
+  ['modal:editWo', () => V.modals.editWo(wo, meta)],
+  ['modal:photoZoom', () => V.modals.photoZoom('/uploads/a.jpg')]
+];
+
+let ok = 0;
+let bad = 0;
+console.log('\n=== 前端视图模板渲染自检 ===\n');
+for (const [name, fn] of cases) {
+  try {
+    const out = fn();
+    if (typeof out !== 'string' || out.length < 20) throw new Error('输出为空或过短');
+    if (/undefined|\[object Object\]|NaN/.test(out)) throw new Error('输出包含未替换的占位值');
+    console.log(`  PASS  ${name} (${out.length} chars)`);
+    ok += 1;
+  } catch (err) {
+    console.log(`  FAIL  ${name}: ${err.message}`);
+    bad += 1;
+  }
+}
+console.log(`\n=== 结果：${ok} 通过 / ${bad} 失败 ===\n`);
+process.exit(bad ? 1 : 0);

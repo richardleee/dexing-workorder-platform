@@ -1,0 +1,14 @@
+{
+  "name": "dexing-workorder-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "德行工单管理平台 - 工单与 SIM 卡全生命周期管理",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node --experimental-sqlite server/index.js",
+    "dev": "node --experimental-sqlite --watch server/index.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

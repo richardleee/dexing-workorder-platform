@@ -1,0 +1,18 @@
+services:
+  app:
+    build: .
+    image: dexing-workorder-platform:1.0.0
+    container_name: dexing-workorder
+    ports:
+      # 宿主端口默认 8088（避免与其他项目占用的 8080 冲突），容器内固定 8080
+      - "${HOST_PORT:-8088}:8080"
+    environment:
+      PORT: "8080"
+      DB_PATH: /app/data/dexing.db
+      TZ: Asia/Shanghai
+    volumes:
+      - app-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  app-data:

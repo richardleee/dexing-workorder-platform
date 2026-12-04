@@ -1,0 +1,9 @@
+.git
+.github
+.workbuddy
+output
+docs
+data
+node_modules
+*.log
+.env*

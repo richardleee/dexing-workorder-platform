@@ -1,0 +1,505 @@
+/* 通用 UI 工具 + 页面 HTML 模板（所有动态内容均做 HTML 转义） */
+window.UI = (function () {
+  function esc(value) {
+    return String(value === undefined || value === null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function dt(v) {
+    if (!v) return '—';
+    const t = new Date(new Date(v).getTime() + 8 * 3600000);
+    return Number.isNaN(t.getTime()) ? '—' : t.toISOString().slice(0, 16).replace('T', ' ');
+  }
+  function date(v) { return dt(v).slice(0, 10); }
+  function truncate(s, n = 34) {
+    const str = String(s || '');
+    return str.length > n ? `${str.slice(0, n)}…` : str;
+  }
+  const woClass = { '待处理': 'tag-wait', '已接收任务': 'tag-received', '已完成': 'tag-done', '已关闭': 'tag-closed', '已取消': 'tag-cancel' };
+  const simClass = { '在库': 'tag-stock', '已领用': 'tag-issued', '使用中': 'tag-using', '已使用': 'tag-used', '已注销': 'tag-void' };
+  function woTag(s) { return `<span class="tag ${woClass[s] || 'tag-closed'}">${esc(s)}</span>`; }
+  function simTag(s) { return `<span class="tag ${simClass[s] || 'tag-closed'}">${esc(s)}</span>`; }
+  function empty(text = '暂无数据') {
+    return `<div class="empty"><span class="empty-icon">▤</span>${esc(text)}</div>`;
+  }
+  function pagination(page, pageSize, total) {
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    return `<div class="pagination">
+      <span>共 <b>${total}</b> 条 · 第 ${page}/${pages} 页</span>
+      <div class="pager">
+        <button class="btn btn-outline btn-sm" data-action="page" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button>
+        <button class="btn btn-outline btn-sm" data-action="page" data-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>下一页</button>
+      </div>
+    </div>`;
+  }
+  function toast(message, type = 'info') {
+    const root = document.getElementById('toast-root');
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = message;
+    root.appendChild(el);
+    setTimeout(() => el.remove(), 3200);
+  }
+  function modal({ title, body, footer = '', wide = false }) {
+    const root = document.getElementById('modal-root');
+    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
+      <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3>${esc(title)}</h3><button class="modal-close" data-action="modal-close" aria-label="关闭">×</button></div>
+        <div class="modal-body">${body}</div>
+        ${footer ? `<div class="modal-foot">${footer}</div>` : ''}
+      </div>
+    </div>`;
+  }
+  function closeModal() { document.getElementById('modal-root').innerHTML = ''; }
+  function option(list, current, placeholder = '全部') {
+    const head = placeholder ? `<option value="">${esc(placeholder)}</option>` : '';
+    return head + list.map((v) => {
+      const value = typeof v === 'object' ? v.value : v;
+      const label = typeof v === 'object' ? v.label : v;
+      return `<option value="${esc(value)}" ${String(value) === String(current || '') ? 'selected' : ''}>${esc(label)}</option>`;
+    }).join('');
+  }
+  function field(label, name, opts = {}) {
+    const { type = 'text', value = '', required = false, placeholder = '', span = false,
+      options = null, rows = 0, help = '', attrs = '' } = opts;
+    let control;
+    if (options) {
+      control = `<select class="select" name="${esc(name)}" ${required ? 'required' : ''}>${option(options, value, opts.placeholder === undefined ? '请选择' : opts.placeholder)}</select>`;
+    } else if (rows) {
+      control = `<textarea class="textarea" name="${esc(name)}" rows="${rows}" placeholder="${esc(placeholder)}" ${required ? 'required' : ''}>${esc(value)}</textarea>`;
+    } else {
+      control = `<input class="input" type="${esc(type)}" name="${esc(name)}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required ? 'required' : ''} ${attrs}>`;
+    }
+    return `<label class="field ${span ? 'span-2' : ''}">
+      <span class="field-label">${esc(label)}${required ? '<span class="req">*</span>' : ''}</span>
+      ${control}${help ? `<div class="help-text">${esc(help)}</div>` : ''}
+    </label>`;
+  }
+  return { esc, dt, date, truncate, woTag, simTag, empty, pagination, toast, modal, closeModal, option, field };
+})();
+
+window.Views = (function () {
+  const E = UI.esc;
+
+  /* ---------------- 工作台 ---------------- */
+  function dashboard(meta, stats) {
+    const u = meta.user;
+    const o = meta.overview;
+    const w = stats.workorders;
+    const s = stats.simCards;
+    const isEng = u.role === '安装工程师';
+    const cards = isEng ? [
+      { label: '指派给我的待处理', value: o.myPending, foot: '需要尽快联系司机', cls: 'warn', route: 'workorders' },
+      { label: '我处理中的工单', value: o.myProcessing, foot: '状态：已接收任务', cls: 'accent', route: 'workorders' },
+      { label: '公共待处理池', value: o.publicPool, foot: '可自主领取', cls: 'link', route: 'workorders' },
+      { label: '我名下可用 SIM 卡', value: meta.mySims.length, foot: '状态：已领用', cls: 'ok', route: 'simcards' }
+    ] : [
+      { label: '待处理工单', value: w.byStatus['待处理'] || 0, foot: `其中公共池 ${w.pendingPool} 单`, cls: 'warn', route: 'workorders' },
+      { label: '工单总数', value: w.total, foot: `已完成 / 已关闭 ${w.done} 单`, cls: 'accent', route: 'workorders' },
+      { label: '完成率', value: `${w.completionRate}%`, foot: `平均处理 ${w.avgProcessHours} 小时`, cls: 'ok', route: 'stats' },
+      { label: 'SIM 卡在库', value: s.byStatus['在库'] || 0, foot: `待确认回收 ${s.pendingReturn} 张`, cls: 'link', route: 'simcards' }
+    ];
+    const bars = Object.entries(w.byStatus).map(([k, v]) => `
+      <div class="bar-row"><span class="bar-label">${E(k)}</span>
+        <span class="bar-track"><span class="bar-fill" style="width:${w.total ? Math.round(v / w.total * 100) : 0}%"></span></span>
+        <span class="bar-value">${v}</span></div>`).join('') || UI.empty('暂无工单数据');
+    const recent = stats.recent.length ? `<table class="data"><thead><tr>
+        <th>工单编号</th><th>企业</th><th>状态</th><th>处理工程师</th><th>完成 / 关闭时间</th><th></th>
+      </tr></thead><tbody>${stats.recent.map((r) => `<tr>
+        <td data-label="工单编号" class="mono">${E(r.code)}</td>
+        <td data-label="企业">${E(UI.truncate(r.enterprise, 18))}</td>
+        <td data-label="状态">${UI.woTag(r.status)}</td>
+        <td data-label="处理工程师">${E(r.assignee_name || '公共池')}</td>
+        <td data-label="完成时间" class="muted">${UI.dt(r.completed_at || r.closed_at)}</td>
+        <td class="actions"><button class="btn btn-outline btn-sm" data-action="nav" data-route="stats">查看统计</button></td>
+      </tr>`).join('')}</tbody></table>` : UI.empty();
+
+    return `<div class="page-head">
+      <div><h2>工作台</h2><p>${E(u.name)}，${E(new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }))} · 欢迎回来</p></div>
+      <div class="btn-row">
+        <button class="btn btn-outline" data-action="nav" data-route="workorders">工单列表</button>
+        ${isEng ? '' : '<button class="btn btn-primary" data-action="new-wo">+ 录入工单</button>'}
+      </div>
+    </div>
+    <div class="stat-grid">${cards.map((c) => `
+      <div class="stat-card ${E(c.cls)} ${c.cls === 'link' ? 'link' : ''}" ${c.cls === 'link' ? `data-action="nav" data-route="${E(c.route)}"` : ''}>
+        <div class="label">${E(c.label)}</div><div class="value">${E(c.value)}</div><div class="foot">${E(c.foot)}</div>
+      </div>`).join('')}</div>
+    <div class="two-col">
+      <div class="card"><div class="card-head"><h3>工单状态分布</h3><span class="sub">共 ${w.total} 单</span></div><div class="card-body">${bars}</div></div>
+      <div class="card"><div class="card-head"><h3>SIM 卡状态概览</h3><span class="sub">共 ${s.total} 张</span></div>
+        <div class="card-body">${Object.entries(s.byStatus).map(([k, v]) => `
+          <div class="bar-row"><span class="bar-label">${E(k)}</span>
+            <span class="bar-track"><span class="bar-fill" style="width:${s.total ? Math.round(v / s.total * 100) : 0}%;background:#4e7fe0"></span></span>
+            <span class="bar-value">${v}</span></div>`).join('') || UI.empty('暂无 SIM 卡数据')}
+          <div class="divider"></div>
+          <div class="muted" style="font-size:12.5px">待确认回收 ${s.pendingReturn} 张 · 平均处理时长 ${w.avgProcessHours} 小时</div>
+        </div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><div class="card-head"><h3>最近工单</h3><span class="sub">最新 8 条</span></div>${recent}</div>`;
+  }
+
+  /* ---------------- 工单列表 ---------------- */
+  const woTabs = [
+    { key: '', label: '全部工单' }, { key: 'pending', label: '待处理' },
+    { key: 'public', label: '公共待处理池' }, { key: 'mine', label: '我负责的' },
+    { key: 'done', label: '已完成 / 已关闭' }
+  ];
+  function workorders(state, data, meta) {
+    const f = state.filters.wo;
+    const canCreate = ['客服', '系统管理员'].includes(meta.user.role);
+    const canExport = canCreate;
+    return `<div class="page-head">
+      <div><h2>工单管理</h2><p>按完成日期、客户姓名、类别等条件检索，支持导出 CSV</p></div>
+      <div class="btn-row">
+        ${canExport ? '<button class="btn btn-outline" data-action="export-wo">导出 CSV</button>' : ''}
+        ${canCreate ? '<button class="btn btn-primary" data-action="new-wo">+ 录入工单</button>' : ''}
+      </div>
+    </div>
+    <div class="tabs">${woTabs.map((t) => `<button class="tab ${f.tab === t.key ? 'active' : ''}" data-action="wo-tab" data-tab="${E(t.key)}">${E(t.label)}</button>`).join('')}</div>
+    <form class="card filter-bar" data-form="wo-filter">
+      <div class="filter-item">${UI.field('关键词', 'keyword', { value: f.keyword, placeholder: '编号 / 企业 / 车牌 / 司机' })}</div>
+      <div class="filter-item">${UI.field('客户姓名', 'customer', { value: f.customer, placeholder: '客户联系人或企业' })}</div>
+      <div class="filter-item">${UI.field('工单类别', 'category', { options: ['新装', '维护'], value: f.category, placeholder: '全部' })}</div>
+      <div class="filter-item">${UI.field('状态', 'status', { options: ['待处理', '已接收任务', '已完成', '已关闭', '已取消'], value: f.status, placeholder: '全部' })}</div>
+      <div class="filter-item">${UI.field('完成日期起', 'doneFrom', { type: 'date', value: f.doneFrom, placeholder: '' })}</div>
+      <div class="filter-item">${UI.field('完成日期止', 'doneTo', { type: 'date', value: f.doneTo, placeholder: '' })}</div>
+      <div class="filter-item">${UI.field('处理工程师', 'assigneeId', { options: meta.engineers.map((e) => ({ value: e.id, label: e.name })), value: f.assigneeId, placeholder: '全部' })}</div>
+      <div class="filter-actions"><button type="submit" class="btn btn-primary">查询</button><button type="button" class="btn btn-outline" data-action="wo-reset">重置</button></div>
+    </form>
+    <div class="card">
+      <div class="table-wrap">${data.list.length ? `<table class="data"><thead><tr>
+        <th>工单编号</th><th>日期 / 类别</th><th>企业 / 车牌</th><th>司机 / 客户</th><th>运维需求</th>
+        <th>状态</th><th>处理工程师</th><th>关联 SIM</th><th>操作</th>
+      </tr></thead><tbody>${data.list.map((r) => `<tr>
+        <td data-label="工单编号"><div class="cell-title mono">${E(r.code)}</div><div class="cell-sub">${E(r.device_type)}</div></td>
+        <td data-label="日期 / 类别">${E(r.order_date)}<div class="cell-sub">${E(r.category)}</div></td>
+        <td data-label="企业 / 车牌"><div class="cell-title">${E(UI.truncate(r.enterprise, 16))}</div><div class="cell-sub mono">${E(r.plate_no)}</div></td>
+        <td data-label="司机 / 客户">${E(r.driver_name)}<div class="cell-sub">${E(r.customer_contact || '—')} · ${E(r.driver_phone)}</div></td>
+        <td data-label="运维需求" class="muted">${E(UI.truncate(r.requirement || r.remark, 24))}</td>
+        <td data-label="状态">${UI.woTag(r.status)}</td>
+        <td data-label="处理工程师">${r.assignee_name ? E(r.assignee_name) : '<span class="tag tag-public">公共池</span>'}</td>
+        <td data-label="关联 SIM" class="mono">${r.sim_iccid ? E(r.sim_iccid.slice(-4)) : '—'}</td>
+        <td class="actions">
+          <button class="btn btn-outline btn-sm" data-action="open-wo" data-id="${r.id}">详情</button>
+          ${meta.user.role === '安装工程师' && !r.assignee_id && r.status === '待处理'
+            ? `<button class="btn btn-primary btn-sm" data-action="claim" data-id="${r.id}">领取</button>` : ''}
+        </td>
+      </tr>`).join('')}</tbody></table>` : UI.empty('没有符合条件的工单')}</div>
+      ${UI.pagination(data.page, data.pageSize, data.total)}
+    </div>`;
+  }
+
+  /* ---------------- 工单录入 ---------------- */
+  function workorderNew(meta) {
+    const engineerOptions = [{ value: '', label: '不指定（进入公共待处理池）' }]
+      .concat(meta.engineers.map((e) => ({ value: e.id, label: `${e.name}（${e.phone}）` })));
+    return `<div class="page-head">
+      <div><h2>录入工单</h2><p>带 <span style="color:#d92d20">*</span> 为必填项；工单编号由系统按当日顺序自动生成</p></div>
+      <button class="btn btn-outline" data-action="nav" data-route="workorders">返回列表</button>
+    </div>
+    <div class="card"><div class="card-body">
+      <form data-form="wo-create" class="form-grid">
+        ${UI.field('工单日期', 'order_date', { type: 'date', value: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10), required: true })}
+        ${UI.field('工单类别', 'category', { options: ['新装', '维护'], value: '新装', required: true, placeholder: '' })}
+        ${UI.field('企业名称', 'enterprise', { required: true, placeholder: '请输入企业全称' })}
+        ${UI.field('车牌号码', 'plate_no', { required: true, placeholder: '如 粤BD12345' })}
+        ${UI.field('司机姓名', 'driver_name', { required: true, placeholder: '请输入司机姓名' })}
+        ${UI.field('司机联系方式', 'driver_phone', { type: 'tel', required: true, placeholder: '11 位手机号', attrs: 'maxlength="11"' })}
+        ${UI.field('客户联系人姓名', 'customer_contact', { placeholder: '用于按客户姓名统计检索' })}
+        ${UI.field('设备类别', 'device_type', { options: meta.dicts.deviceType, value: meta.dicts.deviceType[0] || '', required: true, placeholder: '' })}
+        ${UI.field('维修地点', 'location', { placeholder: '可为空' })}
+        ${UI.field('指定工程师', 'assignee_id', { options: engineerOptions, value: '', placeholder: '' })}
+        ${UI.field('运维需求', 'requirement', { rows: 3, required: true, span: true, placeholder: '请描述客户的具体安装或维护需求' })}
+        ${UI.field('备注', 'remark', { rows: 2, span: true, placeholder: '选填' })}
+        <div class="span-2 btn-row" style="margin-top:6px">
+          <button type="submit" class="btn btn-primary btn-lg">提交工单</button>
+          <button type="reset" class="btn btn-outline btn-lg">清空</button>
+        </div>
+      </form>
+    </div></div>`;
+  }
+
+  /* ---------------- 工单详情 ---------------- */
+  function workorderDetail(d, meta) {
+    const u = meta.user;
+    const isEng = u.role === '安装工程师';
+    const isStaff = ['客服', '系统管理员'].includes(u.role);
+    const mine = isEng && d.assignee_id === u.id;
+    const canAct = d.status === '待处理' || d.status === '已接收任务';
+    const kv = (k, v, full = false) => `<div class="kv ${full ? 'full' : ''}"><div class="k">${E(k)}</div><div class="v">${v}</div></div>`;
+    return `<div class="page-head">
+      <div><h2>工单详情 <span class="mono muted" style="font-size:15px">${E(d.code)}</span></h2>
+        <p>创建于 ${UI.dt(d.created_at)} · 创建人 ${E(d.creator ? d.creator.name : '—')}</p></div>
+      <div class="btn-row"><button class="btn btn-outline" data-action="nav" data-route="workorders">返回列表</button>
+        ${isStaff && canAct ? `<button class="btn btn-outline" data-action="edit-wo" data-id="${d.id}">修改工单</button>` : ''}
+        ${isStaff && !['已完成', '已取消'].includes(d.status) ? `<button class="btn btn-danger" data-action="cancel-wo" data-id="${d.id}">作废工单</button>` : ''}
+      </div>
+    </div>
+    <div class="detail-grid">
+      <div>
+        <div class="card" style="margin-bottom:14px"><div class="card-head"><h3>基本信息</h3>${UI.woTag(d.status)}</div>
+          <div class="card-body"><div class="kv-grid">
+            ${kv('工单日期 / 类别', `${E(d.order_date)} · ${E(d.category)}`)}
+            ${kv('处理工程师', d.assignee ? `${E(d.assignee.name)}（${E(d.assignee.phone)}）` : '<span class="tag tag-public">公共待处理池</span>')}
+            ${kv('企业名称', E(d.enterprise))}
+            ${kv('车牌号码', `<span class="mono">${E(d.plate_no)}</span>`)}
+            ${kv('司机', E(d.driver_name))}
+            ${kv('司机联系方式', `<a href="tel:${E(d.driver_phone)}">${E(d.driver_phone)}</a>`)}
+            ${kv('客户联系人', E(d.customer_contact || '—'))}
+            ${kv('设备类别', E(d.device_type))}
+            ${kv('维修地点', E(d.location || '—'))}
+            ${kv('关联 SIM 卡', d.sim ? `<span class="mono">${E(d.sim.iccid)}</span> ${UI.simTag(d.sim.status)}` : '未使用')}
+            ${kv('运维需求', E(d.requirement || '—'), true)}
+            ${d.remark ? kv('备注', E(d.remark), true) : ''}
+          </div></div></div>
+
+        <div class="card" style="margin-bottom:14px"><div class="card-head"><h3>沟通与处理记录</h3></div><div class="card-body">
+          <div class="kv-grid">
+            ${kv('司机反馈', E(d.feedback || '尚未填写'), true)}
+            ${kv('处理说明', E(d.process_note || '尚未填写'), true)}
+            ${d.cancel_reason ? kv('作废原因', E(d.cancel_reason), true) : ''}
+          </div>
+          <div class="divider"></div>
+          <div class="kv-grid">
+            ${kv('领取 / 接收时间', UI.dt(d.received_at))}
+            ${kv('完成时间', UI.dt(d.completed_at))}
+            ${kv('关闭时间', UI.dt(d.closed_at))}
+            ${kv('作废时间', UI.dt(d.cancelled_at))}
+          </div>
+        </div></div>
+
+        <div class="card"><div class="card-head"><h3>现场照片</h3><span class="sub">${d.photos.length} / 9 张</span></div>
+          <div class="card-body">${d.photos.length
+            ? `<div class="photo-grid">${d.photos.map((p) => `<img src="${E(p.url)}" alt="现场照片" data-action="zoom-photo" data-src="${E(p.url)}">`).join('')}</div>`
+            : UI.empty('暂无现场照片')}
+            ${mine && canAct ? `<div class="divider"></div>
+              <label class="field" style="margin:0"><span class="field-label">补充现场照片（JPG / PNG，自动压缩）</span>
+                <input class="input" type="file" accept="image/*" capture="environment" data-action="upload-photo" data-id="${d.id}"></label>` : ''}
+          </div></div>
+      </div>
+
+      <div>
+        ${isEng ? `<div class="card" style="margin-bottom:14px"><div class="card-head"><h3>处理操作</h3></div><div class="card-body">
+          ${d.status === '待处理' && !d.assignee_id ? `<div class="notice">该工单在公共待处理池，需先领取后才能处理。</div>
+            <button class="btn btn-primary btn-block" data-action="claim" data-id="${d.id}">领取此工单</button>` : ''}
+          ${d.status === '待处理' && mine ? `<form data-form="wo-feedback" data-id="${d.id}">
+              <div class="field"><span class="field-label">司机反馈<span class="req">*</span></span>
+                <textarea class="textarea" name="feedback" rows="4" placeholder="与司机沟通后填写了解到的情况" required>${E(d.feedback || '')}</textarea>
+                <div class="btn-row" style="margin-top:8px"><button type="button" class="btn btn-outline btn-sm" data-action="voice-input" data-target="feedback">🎤 语音输入</button>
+                  <span class="help-text" id="voice-hint" style="align-self:center;margin:0">不支持语音时可直接手动输入</span></div>
+              </div>
+              <div class="btn-row"><button type="submit" class="btn btn-primary" data-action="receive-submit">需要上门 · 接收工单</button>
+                <button type="button" class="btn btn-outline" data-action="no-visit" data-id="${d.id}">不需要上门 · 结束</button></div>
+            </form>` : ''}
+          ${d.status === '已接收任务' && mine ? `
+            <div class="field"><span class="field-label">SIM 卡使用</span>
+              ${d.sim ? `<div class="inline-box">已绑定 <span class="mono">${E(d.sim.iccid)}</span> ${UI.simTag(d.sim.status)}
+                <button class="btn btn-ghost btn-sm" data-action="release-sim" data-id="${d.id}" style="float:right">解绑</button></div>`
+                : `<div class="quick-sim"><div class="field"><span class="field-label">ICCID 后 4 位</span>
+                  <input class="input" id="sim-last4" maxlength="4" inputmode="numeric" placeholder="如 0006"></div>
+                  <button class="btn btn-primary" data-action="use-sim" data-id="${d.id}">使用</button></div>
+                  <div class="help-text">仅在您名下「已领用」的卡中匹配；可用 ${meta.mySims.length} 张。</div>
+                  <div id="sim-candidates" class="candidate-list"></div>`}
+            </div>
+            <div class="divider"></div>
+            <form data-form="wo-complete" data-id="${d.id}">
+              <div class="field"><span class="field-label">处理说明</span>
+                <textarea class="textarea" name="process_note" rows="3" placeholder="如：已完成安装并联网测试，运行正常"></textarea></div>
+              <div class="help-text" style="margin-bottom:10px">完成前需至少上传 1 张现场照片（当前 ${d.photos.length} 张）。</div>
+              <button type="submit" class="btn btn-primary btn-block">确认完成工单</button>
+            </form>` : ''}
+          ${!canAct ? `<div class="notice">工单已${E(d.status)}，无需进一步操作。</div>` : ''}
+          ${d.status === '待处理' && !mine && d.assignee_id ? `<div class="notice">该工单已指派给 ${E(d.assignee ? d.assignee.name : '其他工程师')}，您无法处理。</div>` : ''}
+        </div></div>` : ''}
+
+        <div class="card"><div class="card-head"><h3>操作时间轴</h3></div><div class="card-body">
+          <ul class="timeline">${d.logs.length ? d.logs.map((l) => `<li>
+            <div class="t-action">${E(l.action)}</div>
+            <div class="t-meta">${E(l.actor_name || '系统')} · ${UI.dt(l.created_at)}</div>
+            ${l.detail ? `<div class="t-detail">${E(l.detail)}</div>` : ''}
+          </li>`).join('') : UI.empty('暂无操作记录')}</ul>
+        </div></div>
+      </div>
+    </div>`;
+  }
+
+  /* ---------------- SIM 卡台账 ---------------- */
+  const simTabs = [
+    { key: '', label: '全部' }, { key: '在库', label: '在库' }, { key: '已领用', label: '已领用' },
+    { key: '使用中', label: '使用中' }, { key: '已使用', label: '已使用' }, { key: '已注销', label: '已注销' }
+  ];
+  function simcards(state, data, meta) {
+    const f = state.filters.sim;
+    const isStaff = ['客服', '系统管理员'].includes(meta.user.role);
+    const isEng = meta.user.role === '安装工程师';
+    const selectable = isStaff;
+    return `<div class="page-head">
+      <div><h2>SIM 卡管理</h2><p>采购入库、领用、使用、回收、注销全流程台账</p></div>
+      <div class="btn-row">
+        ${isStaff ? `<button class="btn btn-outline" data-action="export-sim">导出 CSV</button>
+          <button class="btn btn-outline" data-action="sim-import">批量导入</button>
+          <button class="btn btn-primary" data-action="sim-create">+ 单张入库</button>` : ''}
+        ${isEng ? '<button class="btn btn-primary" data-action="sim-return">交回未使用卡</button>' : ''}
+      </div>
+    </div>
+    <div class="tabs">${simTabs.map((t) => `<button class="tab ${f.tab === t.key ? 'active' : ''}" data-action="sim-tab" data-tab="${E(t.key)}">${E(t.label)}</button>`).join('')}</div>
+    <form class="card filter-bar" data-form="sim-filter">
+      <div class="filter-item">${UI.field('关键词', 'keyword', { value: f.keyword, placeholder: 'ICCID / IMEI / 批次号' })}</div>
+      <div class="filter-item">${UI.field('卡类别', 'cardType', { options: meta.dicts.cardType, value: f.cardType, placeholder: '全部' })}</div>
+      ${isStaff ? `<div class="filter-item">${UI.field('领用工程师', 'holderId', { options: meta.engineers.map((e) => ({ value: e.id, label: e.name })), value: f.holderId, placeholder: '全部' })}</div>` : ''}
+      <div class="filter-actions"><button type="submit" class="btn btn-primary">查询</button><button type="button" class="btn btn-outline" data-action="sim-reset">重置</button></div>
+    </form>
+    <div class="card">
+      ${selectable ? `<div class="bulk-bar">
+        <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" class="checkbox" data-action="sim-select-all">全选本页</label>
+        <span>已选 <b id="sim-selected-count">0</b> 张</span><span class="spacer"></span>
+        <button class="btn btn-outline btn-sm" data-action="sim-issue">登记领用</button>
+        <button class="btn btn-outline btn-sm" data-action="sim-confirm-return">确认回收</button>
+        <button class="btn btn-danger btn-sm" data-action="sim-cancel">注销登记</button>
+      </div>` : ''}
+      <div class="table-wrap">${data.list.length ? `<table class="data"><thead><tr>
+        ${selectable ? '<th class="cell-check" style="width:36px"></th>' : ''}
+        <th>ICCID</th><th>卡类别 / 运营商</th><th>关联设备 IMEI</th><th>状态</th>
+        <th>领用工程师</th><th>领用时间</th><th>关联工单</th><th>采购 / 批次</th><th>操作</th>
+      </tr></thead><tbody>${data.list.map((r) => `<tr>
+        ${selectable ? `<td class="cell-check"><input type="checkbox" class="checkbox" data-sim-id="${r.id}" ${['在库', '已领用'].includes(r.status) || r.pending_return ? '' : 'disabled'}></td>` : ''}
+        <td data-label="ICCID"><div class="cell-title mono">${E(r.iccidMasked)}</div><div class="cell-sub mono">${E(r.iccid)}</div></td>
+        <td data-label="卡类别 / 运营商">${E(r.card_type)}<div class="cell-sub">${E(r.carrier || '—')}</div></td>
+        <td data-label="关联设备 IMEI" class="mono">${E(r.imei || '—')}</td>
+        <td data-label="状态">${UI.simTag(r.status)}${r.pending_return ? '<div class="cell-sub" style="color:#b54708">待确认回收</div>' : ''}</td>
+        <td data-label="领用工程师">${E(r.holder_name || '—')}</td>
+        <td data-label="领用时间" class="muted">${UI.dt(r.issued_at)}</td>
+        <td data-label="关联工单" class="mono">${E(r.workorder_code || '—')}</td>
+        <td data-label="采购 / 批次">${E(r.purchase_date)}<div class="cell-sub">${E(r.batch_no || '—')}</div></td>
+        <td class="actions">
+          ${isStaff && r.status !== '已注销' && r.status !== '使用中' ? `<button class="btn btn-outline btn-sm" data-action="sim-cancel-one" data-id="${r.id}">注销</button>` : ''}
+          ${isEng && r.status === '已领用' && r.holder_id === meta.user.id ? `<button class="btn btn-outline btn-sm" data-action="sim-return-one" data-id="${r.id}">交回</button>` : ''}
+        </td>
+      </tr>`).join('')}</tbody></table>` : UI.empty('没有符合条件的 SIM 卡')}</div>
+      ${UI.pagination(data.page, data.pageSize, data.total)}
+    </div>`;
+  }
+
+  /* ---------------- 统计报表 ---------------- */
+  function stats(s) {
+    const w = s.workorders;
+    const sc = s.simCards;
+    const rows = (obj) => Object.entries(obj).map(([k, v]) => `<div class="bar-row">
+      <span class="bar-label">${E(k)}</span><span class="bar-track"><span class="bar-fill" style="width:${w.total ? Math.round(v / w.total * 100) : 0}%"></span></span>
+      <span class="bar-value">${v}</span></div>`).join('') || UI.empty();
+    const simRows = Object.entries(sc.byStatus).map(([k, v]) => `<div class="bar-row">
+      <span class="bar-label">${E(k)}</span><span class="bar-track"><span class="bar-fill" style="width:${sc.total ? Math.round(v / sc.total * 100) : 0}%;background:#4e7fe0"></span></span>
+      <span class="bar-value">${v}</span></div>`).join('') || UI.empty();
+    return `<div class="page-head"><div><h2>统计报表</h2><p>工单完成情况与 SIM 卡分布概览</p></div>
+      <button class="btn btn-outline" data-action="export-wo">导出工单 CSV</button></div>
+    <div class="stat-grid">
+      <div class="stat-card accent"><div class="label">工单总数</div><div class="value">${w.total}</div><div class="foot">累计录入</div></div>
+      <div class="stat-card ok"><div class="label">完成率</div><div class="value">${w.completionRate}%</div><div class="foot">已完成 / 已关闭 ${w.done} 单</div></div>
+      <div class="stat-card"><div class="label">平均处理时长</div><div class="value">${w.avgProcessHours}<span style="font-size:14px"> h</span></div><div class="foot">接收至完成</div></div>
+      <div class="stat-card warn"><div class="label">公共待处理池</div><div class="value">${w.pendingPool}</div><div class="foot">尚未指派 / 领取</div></div>
+    </div>
+    <div class="two-col">
+      <div class="card"><div class="card-head"><h3>工单状态分布</h3></div><div class="card-body">${rows(w.byStatus)}</div></div>
+      <div class="card"><div class="card-head"><h3>工单类别分布</h3></div><div class="card-body">${rows(w.byCategory)}</div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><div class="card-head"><h3>SIM 卡状态分布</h3><span class="sub">共 ${sc.total} 张 · 待确认回收 ${sc.pendingReturn} 张</span></div>
+      <div class="card-body">${simRows}</div></div>`;
+  }
+
+  /* ---------------- 人员管理 ---------------- */
+  function users(list) {
+    return `<div class="page-head"><div><h2>人员与字典</h2><p>账号启用 / 停用、字典维护；停用工程师后其待处理工单自动退回公共池</p></div>
+      <div class="btn-row"><button class="btn btn-outline" data-action="dict-create">+ 新增字典项</button>
+        <button class="btn btn-primary" data-action="user-create">+ 新增人员</button></div></div>
+    <div class="card"><div class="table-wrap"><table class="data"><thead><tr>
+      <th>姓名</th><th>手机号</th><th>角色</th><th>状态</th><th>首次改密</th><th>创建时间</th><th>操作</th>
+    </tr></thead><tbody>${list.map((u) => `<tr>
+      <td data-label="姓名" class="cell-title">${E(u.name)}</td>
+      <td data-label="手机号" class="mono">${E(u.phone)}</td>
+      <td data-label="角色">${E(u.role)}</td>
+      <td data-label="状态">${u.active ? '<span class="tag tag-stock">启用</span>' : '<span class="tag tag-void">停用</span>'}</td>
+      <td data-label="首次改密">${u.mustChange ? '<span class="tag tag-wait">待修改</span>' : '<span class="muted">已完成</span>'}</td>
+      <td data-label="创建时间" class="muted">${UI.dt(u.created_at)}</td>
+      <td class="actions"><button class="btn ${u.active ? 'btn-danger' : 'btn-outline'} btn-sm" data-action="user-toggle" data-id="${u.id}" data-active="${u.active ? 1 : 0}">${u.active ? '停用' : '启用'}</button></td>
+    </tr>`).join('')}</tbody></table></div></div>`;
+  }
+
+  /* ---------------- 模态框表单 ---------------- */
+  const modals = {
+    password: () => `<form data-form="password" class="form-grid">
+      ${UI.field('原密码', 'oldPassword', { type: 'password', required: true, span: true, placeholder: '默认密码为手机号后 6 位' })}
+      ${UI.field('新密码', 'newPassword', { type: 'password', required: true, span: true, placeholder: '6~32 位' })}
+      ${UI.field('确认新密码', 'confirmPassword', { type: 'password', required: true, span: true, placeholder: '请再次输入新密码' })}
+      <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">确认修改</button></div>
+    </form>`,
+    simCreate: (meta) => `<form data-form="sim-create" class="form-grid">
+      ${UI.field('ICCID', 'iccid', { required: true, placeholder: '6~22 位数字', help: 'SIM 卡唯一标识，不可重复' })}
+      ${UI.field('卡类别', 'card_type', { options: meta.dicts.cardType, value: meta.dicts.cardType[0] || '', required: true, placeholder: '' })}
+      ${UI.field('关联设备 IMEI', 'imei', { placeholder: '选填，终端设备编号' })}
+      ${UI.field('运营商', 'carrier', { placeholder: '如 移动 / 联通 / 电信' })}
+      ${UI.field('采购日期', 'purchase_date', { type: 'date', value: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10), required: true })}
+      ${UI.field('批次号', 'batch_no', { placeholder: '选填' })}
+      ${UI.field('备注', 'remark', { span: true, placeholder: '选填' })}
+      <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">确认入库</button></div>
+    </form>`,
+    simImport: () => `<div class="notice">每行一张卡，逗号或制表符分隔：<b>ICCID, 卡类别, IMEI, 运营商, 批次号</b>。仅 ICCID 与卡类别必填；重复 ICCID 会导致整批回滚。</div>
+      <form data-form="sim-import">
+        <div class="field"><span class="field-label">批量数据<span class="req">*</span></span>
+          <textarea class="textarea" name="text" rows="9" placeholder="89860012345678900011,小流量卡,86100000000000001,移动,BATCH-2026-002&#10;89860012345678900012,全网卡,,联通,BATCH-2026-002" required></textarea></div>
+        <div class="field"><span class="field-label">采购日期</span>
+          <input class="input" type="date" name="purchase_date" value="${new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)}"></div>
+        <button type="submit" class="btn btn-primary">解析并导入</button>
+      </form>`,
+    issue: (meta, count) => `<form data-form="sim-issue" data-count="${count}">
+      <div class="notice">已选择 <b>${count}</b> 张 SIM 卡，将登记为「已领用」并记录领用时间。</div>
+      ${UI.field('领用工程师', 'holderId', { options: meta.engineers.map((e) => ({ value: e.id, label: `${e.name}（${e.phone}）` })), required: true, placeholder: '请选择' })}
+      <button type="submit" class="btn btn-primary">确认领用</button>
+    </form>`,
+    cancelSim: (count) => `<form data-form="sim-cancel" data-count="${count}">
+      <div class="notice">将把选中的 <b>${count}</b> 张卡登记为「已注销」，并记录注销时间。</div>
+      ${UI.field('注销原因', 'reason', { required: true, placeholder: '如：卡损坏、运营商回收、不再使用' })}
+      <button type="submit" class="btn btn-danger">确认注销</button>
+    </form>`,
+    cancelWo: () => `<form data-form="wo-cancel">
+      <div class="notice">作废后工单状态变为「已取消」，已绑定的 SIM 卡将自动回退为「已领用」。</div>
+      ${UI.field('作废原因', 'reason', { required: true, placeholder: '请说明作废原因' })}
+      <button type="submit" class="btn btn-danger">确认作废</button>
+    </form>`,
+    noVisit: () => `<form data-form="wo-novisit">
+      ${UI.field('远程处理说明', 'process_note', { rows: 3, placeholder: '如：电话指导司机重启设备后恢复，无需上门' })}
+      <button type="submit" class="btn btn-primary">确认结束工单</button>
+    </form>`,
+    userCreate: () => `<form data-form="user-create" class="form-grid">
+      ${UI.field('姓名', 'name', { required: true, placeholder: '请输入姓名' })}
+      ${UI.field('手机号', 'phone', { type: 'tel', required: true, placeholder: '11 位手机号', attrs: 'maxlength="11"' })}
+      ${UI.field('角色', 'role', { options: ['客服', '安装工程师', '系统管理员'], required: true, span: true, placeholder: '请选择' })}
+      <div class="span-2 help-text">初始密码为手机号后 6 位，首次登录建议修改。</div>
+      <div class="span-2 btn-row" style="margin-top:10px"><button type="submit" class="btn btn-primary">创建账号</button></div>
+    </form>`,
+    dictCreate: () => `<form data-form="dict-create" class="form-grid">
+      ${UI.field('字典类型', 'type', { options: [{ value: 'device_type', label: '设备类别' }, { value: 'card_type', label: '卡类别' }], required: true, span: true, placeholder: '' })}
+      ${UI.field('取值', 'value', { required: true, span: true, placeholder: '请输入新增的字典取值' })}
+      <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存</button></div>
+    </form>`,
+    editWo: (d, meta) => `<form data-form="wo-edit" data-id="${d.id}" class="form-grid">
+      ${UI.field('工单类别', 'category', { options: ['新装', '维护'], value: d.category, required: true, placeholder: '' })}
+      ${UI.field('指定工程师', 'assignee_id', {
+        options: [{ value: '', label: '不指定（公共待处理池）' }].concat(meta.engineers.map((e) => ({ value: e.id, label: e.name }))),
+        value: d.assignee_id || '', placeholder: ''
+      })}
+      ${UI.field('企业名称', 'enterprise', { value: d.enterprise, required: true })}
+      ${UI.field('车牌号码', 'plate_no', { value: d.plate_no, required: true })}
+      ${UI.field('司机姓名', 'driver_name', { value: d.driver_name, required: true })}
+      ${UI.field('司机联系方式', 'driver_phone', { value: d.driver_phone, required: true })}
+      ${UI.field('客户联系人', 'customer_contact', { value: d.customer_contact || '' })}
+      ${UI.field('设备类别', 'device_type', { options: meta.dicts.deviceType, value: d.device_type, required: true, placeholder: '' })}
+      ${UI.field('维修地点', 'location', { value: d.location || '' })}
+      ${UI.field('运维需求', 'requirement', { rows: 3, value: d.requirement, span: true, required: true })}
+      <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存修改</button></div>
+    </form>`,
+    photoZoom: (src) => `<div style="text-align:center"><img src="${E(src)}" alt="现场照片" style="max-width:100%;max-height:70vh;border-radius:8px"></div>`
+  };
+
+  return { dashboard, workorders, workorderNew, workorderDetail, simcards, stats, users, modals, woTabs, simTabs };
+})();
