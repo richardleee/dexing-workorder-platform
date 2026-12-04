@@ -284,10 +284,17 @@
       if (a === 'fill-default-password') {
         const form = document.querySelector('[data-form="user-edit"]');
         if (form) {
-          const pwd = String(el.dataset.phone).slice(-6);
+          const phoneInput = form.querySelector('[name="phone"]');
+          const phone = phoneInput && phoneInput.value.trim()
+            ? phoneInput.value.trim() : String(el.dataset.phone);
+          if (!/^1\d{10}$/.test(phone)) {
+            UI.toast('请先填写正确的 11 位手机号', 'error');
+            return;
+          }
+          const pwd = phone.slice(-6);
           form.querySelector('[name="password"]').value = pwd;
           form.querySelector('[name="confirmPassword"]').value = pwd;
-          UI.toast(`已填入初始密码 ${pwd}，保存后生效`, 'info');
+          UI.toast('已按当前手机号填入初始密码（后 6 位），保存后生效', 'info');
         }
         return;
       }
@@ -635,7 +642,7 @@
 
       case 'user-edit': {
         if (data.password && data.password !== data.confirmPassword) throw new Error('两次输入的新密码不一致');
-        const payload = { name: data.name, role: data.role };
+        const payload = { phone: data.phone, name: data.name, role: data.role };
         if (data.password) payload.password = data.password;
         const r = await Api.patch(`users/${form.dataset.id}`, payload);
         UI.closeModal();

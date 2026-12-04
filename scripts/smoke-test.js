@@ -256,6 +256,23 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     const listAfter = await call('GET', 'users', undefined, admin);
     const uAfter = listAfter.data.data.find((u) => u.id === uid);
     assert(uAfter && uAfter.name === '测试人员改' && uAfter.role === '安装工程师', '人员列表反映最新姓名与角色');
+
+    // 手机号修改：新号可登录、旧号失效、唯一性与格式校验
+    const changedPhone = `137${String(Date.now()).slice(-8)}`;
+    const phoneEdit = await call('PATCH', `users/${uid}`, { phone: changedPhone }, admin);
+    assert(phoneEdit.status === 200 && phoneEdit.data.data.changed.includes('手机号'),
+      '管理员可修改手机号码', JSON.stringify(phoneEdit.data));
+    const listPhone = await call('GET', 'users', undefined, admin);
+    assert(listPhone.data.data.find((u) => u.id === uid).phone === changedPhone, '人员列表显示新手机号');
+    const loginNew = await call('POST', 'auth/login', { phone: changedPhone, password: testPhone.slice(-6) });
+    assert(loginNew.status === 200, '可用新手机号配合原密码登录');
+    const loginOld = await call('POST', 'auth/login', { phone: testPhone, password: testPhone.slice(-6) });
+    assert(loginOld.status === 400, '旧手机号已无法登录');
+    const otherPhone = listPhone.data.data.find((u) => u.id !== uid).phone;
+    const dupPhone = await call('PATCH', `users/${uid}`, { phone: otherPhone }, admin);
+    assert(dupPhone.status === 400, '手机号与其他账号重复被拒绝');
+    const badPhone = await call('PATCH', `users/${uid}`, { phone: '123' }, admin);
+    assert(badPhone.status === 400, '非法手机号格式被拒绝');
   }
   const selfEdit = await call('PATCH', 'users/4', { role: '客服' }, admin);
   assert(selfEdit.status === 400, '管理员不能修改自己的角色');

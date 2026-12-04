@@ -513,15 +513,19 @@ window.Views = (function () {
       <button type="submit" class="btn btn-primary">确认结束工单</button>
     </form>`,
     userEdit: (u) => `<form data-form="user-edit" data-id="${E(u.id)}" class="form-grid">
-      <div class="span-2 notice">手机号 <b>${E(u.phone)}</b> 为登录账号，不可修改。新密码留空表示不修改密码。</div>
+      <div class="span-2 notice">修改手机号后需使用<b>新手机号</b>登录，密码不会随手机号自动变化；如需同步初始密码，请用下方快捷按钮。新密码留空表示不修改密码。</div>
       ${UI.field('姓名', 'name', { value: u.name, required: true })}
       ${UI.field('角色', 'role', { options: ['客服', '安装工程师', '系统管理员'], value: u.role, required: true, placeholder: '' })}
+      ${UI.field('手机号码', 'phone', {
+        value: u.phone, required: true, span: true,
+        attrs: 'maxlength="11" inputmode="numeric"', help: '1 开头的 11 位手机号，不能与其他账号重复'
+      })}
       ${UI.field('新密码（选填）', 'password', {
         type: 'password', span: true, placeholder: '留空则不修改', help: '6~32 位；修改后该用户其他登录会话立即失效，需使用新密码重新登录'
       })}
       ${UI.field('确认新密码', 'confirmPassword', { type: 'password', span: true, placeholder: '再次输入新密码' })}
       <div class="span-2 btn-row">
-        <button type="button" class="btn btn-outline btn-sm" data-action="fill-default-password" data-phone="${E(u.phone)}">填入初始密码（手机号后 6 位）</button>
+        <button type="button" class="btn btn-outline btn-sm" data-action="fill-default-password" data-phone="${E(u.phone)}">按上方手机号填入初始密码（后 6 位）</button>
       </div>
       <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存修改</button></div>
     </form>`,

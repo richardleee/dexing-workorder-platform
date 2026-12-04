@@ -696,11 +696,11 @@ function toggleUser(user, id, body) {
 
 /**
  * 管理员编辑人员：姓名、角色、密码。
- * - 手机号是登录唯一标识，不提供修改。
+ * - 手机号可修改，但需满足 11 位格式且不能与其他账号重复；改号后旧号立即无法登录。
  * - 禁止修改自己的角色，避免误操作导致失去管理权限。
  * - 角色不再是安装工程师时，名下「待处理」工单自动退回公共池（与停用规则一致）；
  *   「已接收任务」工单保留指派，由客服改派给其他工程师。
- * - 密码或角色变更后失效该用户的其他会话；管理员改自己密码时保留当前会话。
+ * - 手机号、密码或角色变更后失效该用户的其他会话；管理员改自己信息时保留当前会话。
  */
 function updateUser(user, id, body, currentToken) {
   requireRole(user, ['系统管理员']);
@@ -713,6 +713,16 @@ function updateUser(user, id, body, currentToken) {
   let nextRole = target.role;
   let passwordChanged = false;
 
+  if ('phone' in body) {
+    const phone = String(body.phone || '').trim();
+    if (phone !== target.phone) {
+      if (!/^1\d{10}$/.test(phone)) bad('手机号格式不正确（需 1 开头的 11 位手机号）');
+      if (db.prepare('SELECT id FROM users WHERE phone = ? AND id <> ?').get(phone, id)) {
+        bad('该手机号已被其他账号使用');
+      }
+      sets.push('phone = ?'); args.push(phone); changed.push('手机号');
+    }
+  }
   if ('name' in body) {
     const name = String(body.name || '').trim();
     if (!name) bad('姓名不能为空');
@@ -753,7 +763,7 @@ function updateUser(user, id, body, currentToken) {
     }
 
     let sessionsCleared = 0;
-    if (passwordChanged || nextRole !== target.role) {
+    if (passwordChanged || nextRole !== target.role || changed.includes('手机号')) {
       const keepCurrent = target.id === user.id && currentToken;
       const sql = keepCurrent
         ? 'DELETE FROM sessions WHERE user_id = ? AND token <> ?'

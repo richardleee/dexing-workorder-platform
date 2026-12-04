@@ -94,6 +94,13 @@ const cases = [
   ['modal:noVisit', () => V.modals.noVisit()],
   ['modal:userCreate', () => V.modals.userCreate()],
   ['modal:userEdit', () => V.modals.userEdit(users[0])],
+  ['modal:userEdit（手机号可编辑）', () => {
+    const html = V.modals.userEdit(users[0]);
+    if (!html.includes('name="phone"') || !html.includes('maxlength="11"')) {
+      throw new Error('手机号输入字段缺失');
+    }
+    return html;
+  }],
   ['modal:dictCreate', () => V.modals.dictCreate()],
   ['modal:dictEdit', () => V.modals.dictEdit({ id: 1, value: '定位终端' })],
   ['modal:editWo', () => V.modals.editWo(wo, meta)],
