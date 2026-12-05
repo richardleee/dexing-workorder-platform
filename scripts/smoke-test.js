@@ -301,6 +301,55 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     await call('PATCH', `dicts/${usedDict.id}`, { value: '定位终端' }, admin); // 还原演示数据
   }
 
+  // 17b. 三类业务字典：预设取值、meta 返回、改名同步与引用保护
+  const bizDicts = (await call('GET', 'dicts', undefined, admin)).data.data;
+  const expectedDicts = {
+    operating_status: ['正常', '注销', '过户'],
+    vehicle_type: ['客运', '危运', '渣土车', '搅拌车', '普货'],
+    fault_type: ['主机故障', '显示屏故障', '录像通道故障', '流量卡故障', '硬盘故障', '司机卡故障', '盲区故障', '天线故障']
+  };
+  for (const [type, values] of Object.entries(expectedDicts)) {
+    assert(values.every((v) => bizDicts.some((d) => d.type === type && d.value === v)),
+      `字典 ${type} 含全部预设取值`);
+  }
+  const metaDict = (await call('GET', 'meta', undefined, cs)).data.data.dicts;
+  assert(metaDict.operatingStatus.length === 3 && metaDict.vehicleType.length === 5
+    && metaDict.faultType.length === 8, 'meta 返回三类新字典');
+
+  const faultItem = bizDicts.find((d) => d.type === 'fault_type' && d.value === '主机故障');
+  if (faultItem) {
+    const newFault = `主机故障改${TAG}`;
+    const renamed = await call('PATCH', `dicts/${faultItem.id}`, { value: newFault }, admin);
+    assert(renamed.status === 200 && renamed.data.data.updatedRecords > 0,
+      '故障类型字典改名同步历史工单', JSON.stringify(renamed.data));
+    const afterRename = await call('GET', `workorders/${woId}`, undefined, cs);
+    assert(afterRename.data.data.faultTypeList.includes(newFault), '历史工单故障类型数组随字典改名同步');
+    const delUsed = await call('DELETE', `dicts/${faultItem.id}`, undefined, admin);
+    assert(delUsed.status === 409, '被引用的故障类型字典项拒绝删除');
+    await call('PATCH', `dicts/${faultItem.id}`, { value: '主机故障' }, admin);
+  }
+  const statusItem = bizDicts.find((d) => d.type === 'operating_status' && d.value === '过户');
+  if (statusItem) {
+    const renamed = await call('PATCH', `dicts/${statusItem.id}`, { value: `过户改${TAG}` }, admin);
+    assert(renamed.status === 200 && renamed.data.data.updatedRecords > 0, '运营状况字典改名同步历史工单');
+    const afterRename = await call('GET', `workorders/${noDriverId}`, undefined, cs);
+    assert(afterRename.data.data.operating_status === `过户改${TAG}`, '历史工单运营状况随字典改名同步');
+    await call('PATCH', `dicts/${statusItem.id}`, { value: '过户' }, admin);
+  }
+  const newVehicle = `测试车型${TAG}`;
+  const addedDict = await call('POST', 'dicts', { type: 'vehicle_type', value: newVehicle }, admin);
+  assert(addedDict.status === 200, '新增车辆类型字典项');
+  const customWo = await call('POST', 'workorders', {
+    ...woPayload, vehicle_type: newVehicle, enterprise: `字典驱动${TAG}`
+  }, cs);
+  assert(customWo.status === 200, '新增字典值可用于工单录入（字典驱动校验）');
+  const unknownVehicle = await call('POST', 'workorders', {
+    ...woPayload, vehicle_type: `未知车型${TAG}`, enterprise: `非法字典${TAG}`
+  }, cs);
+  assert(unknownVehicle.status === 400, '字典中不存在的值仍被服务端拒绝');
+  if (customWo.data.data) await call('PATCH', `workorders/${customWo.data.data.id}`, { vehicle_type: '普货' }, cs);
+  if (addedDict.data.data) await call('DELETE', `dicts/${addedDict.data.data.id}`, undefined, admin);
+
   // 18. 人员账号编辑：姓名 / 角色 / 密码
   const testPhone = `139${String(Date.now()).slice(-8)}`;
   const createdUser = await call('POST', 'users', { phone: testPhone, name: '测试人员', role: '安装工程师' }, admin);

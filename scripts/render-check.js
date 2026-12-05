@@ -19,7 +19,13 @@ const V = sandbox.window.Views;
 const ts = new Date().toISOString();
 const meta = {
   user: { id: 1, name: '张敏', role: '客服', phone: '13800138001' },
-  dicts: { deviceType: ['定位终端', '车载视频终端'], cardType: ['小卡', '中卡', '大卡', '定向卡', '全网卡', '粤港澳卡'] },
+  dicts: {
+    deviceType: ['定位终端', '车载视频终端'],
+    cardType: ['小卡', '中卡', '大卡', '定向卡', '全网卡', '粤港澳卡'],
+    operatingStatus: ['正常', '注销', '过户'],
+    vehicleType: ['客运', '危运', '渣土车', '搅拌车', '普货'],
+    faultType: ['主机故障', '显示屏故障', '录像通道故障', '流量卡故障', '硬盘故障', '司机卡故障', '盲区故障', '天线故障']
+  },
   engineers: [{ id: 2, name: '李工', phone: '13800138002' }, { id: 3, name: '王工', phone: '13800138003' }],
   overview: { myPending: 1, myProcessing: 2, publicPool: 3, totalPending: 4, pendingReturn: 1, simInStock: 5 },
   mySims: []
@@ -156,6 +162,28 @@ const cases = [
     text: '【德行工单 · 外地技术运维派单】\n工单编号：WO-20261204-0001',
     delivered: false, webhookConfigured: false, error: null
   })],
+  ['users（五类字典）', () => {
+    const html = V.users(users, dicts, adminMeta);
+    for (const s of ['运营状况字典', '车辆类型字典', '设备故障类型字典']) {
+      if (!html.includes(s)) throw new Error(`缺失字典区：${s}`);
+    }
+    return html;
+  }],
+  ['workorderNew（选项来自字典）', () => {
+    const custom = { ...meta, dicts: { ...meta.dicts, vehicleType: ['自定义车型'] } };
+    const html = V.workorderNew(custom);
+    if (!html.includes('自定义车型') || html.includes('>渣土车<')) {
+      throw new Error('车辆类型未从字典读取');
+    }
+    return html;
+  }],
+  ['modal:dictCreate（五类字典可选）', () => {
+    const html = V.modals.dictCreate();
+    for (const t of ['operating_status', 'vehicle_type', 'fault_type']) {
+      if (!html.includes(`value="${t}"`)) throw new Error(`字典类型缺少：${t}`);
+    }
+    return html;
+  }],
   ['modal:photoZoom', () => V.modals.photoZoom('/uploads/a.jpg')]
 ];
 

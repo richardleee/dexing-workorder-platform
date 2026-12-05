@@ -34,7 +34,7 @@ async function waitFor(fn, timeout = 15000) {
 
 (async () => {
   console.log(`\n=== 德行工单管理平台 页面验收 @ ${BASE} ===\n`);
-  const account = '13800138001';
+  const account = '13800138004';
   const loginRes = await fetch(`${BASE}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -137,6 +137,12 @@ async function waitFor(fn, timeout = 15000) {
     const logRows = await evaluate("document.querySelectorAll('#page-container table.data tbody tr').length");
     check('操作日志页可正常渲染', logsText.includes('操作日志') && logRows > 0,
       `rows=${logRows} ${logsText.slice(0, 120)}`);
+
+    await goto('users');
+    const dictText = await evaluate("document.querySelector('#page-container')?.innerText || ''");
+    check('字典页显示五类业务字典',
+      ['设备类别字典', 'SIM 卡类别字典', '运营状况字典', '车辆类型字典', '设备故障类型字典']
+        .every((s) => dictText.includes(s)), dictText.slice(0, 160));
 
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await goto('workorders/new');

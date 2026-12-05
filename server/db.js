@@ -130,6 +130,16 @@ CREATE TABLE IF NOT EXISTS sim_logs (
 // 卡类别新口径：用户指定六类。历史演示数据中的旧取值按下表迁移；
 // 映射规则只影响既有演示数据，如需按真实业务调整可在此处修改。
 const NEW_CARD_TYPES = ['小卡', '中卡', '大卡', '定向卡', '全网卡', '粤港澳卡'];
+
+// 新增的三类业务字典：运营状况、车辆类型、设备故障类型
+const NEW_DICT_SETS = {
+  operating_status: ['正常', '注销', '过户'],
+  vehicle_type: ['客运', '危运', '渣土车', '搅拌车', '普货'],
+  fault_type: [
+    '主机故障', '显示屏故障', '录像通道故障', '流量卡故障',
+    '硬盘故障', '司机卡故障', '盲区故障', '天线故障'
+  ]
+};
 const CARD_TYPE_MAP = {
   '小流量卡': '小卡',
   '两地大流量卡': '大卡',
@@ -177,6 +187,13 @@ function migrate() {
   for (const value of NEW_CARD_TYPES) {
     if (!db.prepare("SELECT id FROM dicts WHERE type = 'card_type' AND value = ?").get(value)) {
       insert('dicts', { type: 'card_type', value });
+    }
+  }
+  for (const [type, values] of Object.entries(NEW_DICT_SETS)) {
+    for (const value of values) {
+      if (!db.prepare('SELECT id FROM dicts WHERE type = ? AND value = ?').get(type, value)) {
+        insert('dicts', { type, value });
+      }
     }
   }
 }
@@ -329,4 +346,4 @@ if (db.prepare('SELECT COUNT(*) AS c FROM users').get().c === 0) {
   tx(seed);
 }
 
-module.exports = { db, DB_DIR, tx, insert, NEW_CARD_TYPES };
+module.exports = { db, DB_DIR, tx, insert, NEW_CARD_TYPES, NEW_DICT_SETS };

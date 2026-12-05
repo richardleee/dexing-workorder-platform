@@ -16,23 +16,24 @@ const LOCK_MINUTES = 10;
 const MAX_FAILS = 5;
 const UPLOAD_DIR = path.join(DB_DIR, 'uploads');
 
-// 新增业务字段的可选值口径（与数据库默认值保持一致）
-const OPERATING_STATUS = ['正常', '注销', '过户'];
-const VEHICLE_TYPES = ['客运', '危运', '渣土车', '搅拌车', '普货'];
-const FAULT_TYPES = [
-  '主机故障', '显示屏故障', '录像通道故障', '流量卡故障',
-  '硬盘故障', '司机卡故障', '盲区故障', '天线故障'
-];
+// 运营状况 / 车辆类型 / 设备故障类型的可选值一律以 dicts 表为准，管理员可在页面上维护
 const STORAGE_TYPES = ['固态', '机械', 'SD 卡'];
 const BSD_OPTIONS = ['是', '否'];
+const DICT_TYPES = ['device_type', 'card_type', 'operating_status', 'vehicle_type', 'fault_type'];
 const TEXT_EXTRA_FIELDS = [
   'customer_fault_desc', 'onsite_check_desc', 'used_parts',
   'device_manufacturer', 'device_model', 'main_channels', 'screen_size', 'hdd_capacity'
 ];
 const ENUM_EXTRA_FIELDS = {
-  operating_status: OPERATING_STATUS, vehicle_type: VEHICLE_TYPES,
-  has_bsd: BSD_OPTIONS, storage_type: STORAGE_TYPES
+  operating_status: 'operating_status',
+  vehicle_type: 'vehicle_type',
+  has_bsd: BSD_OPTIONS,
+  storage_type: STORAGE_TYPES
 };
+
+function dictValues(type) {
+  return db.prepare('SELECT value FROM dicts WHERE type = ? ORDER BY id').all(type).map((r) => r.value);
+}
 const FIELD_LABELS = {
   enterprise: '企业名称', plate_no: '车牌号码', driver_name: '司机姓名',
   driver_phone: '司机联系方式', customer_contact: '客户联系人', device_type: '设备类别',
@@ -67,11 +68,12 @@ function extraFieldSets(body, current = {}) {
       }
     }
     if (!Array.isArray(arr)) bad('设备故障类型格式不正确');
+    const allowed = dictValues('fault_type');
     const clean = [];
     for (const item of arr) {
       const value = String(item || '').trim();
       if (!value) continue;
-      if (!FAULT_TYPES.includes(value)) bad(`设备故障类型「${value}」不在可选范围内`);
+      if (!allowed.includes(value)) bad(`设备故障类型「${value}」不在字典可选范围内`);
       if (!clean.includes(value)) clean.push(value);
     }
     const value = clean.length ? JSON.stringify(clean) : '';
@@ -84,10 +86,11 @@ function extraFieldSets(body, current = {}) {
     if (value !== (current[key] || '')) push(key, value);
   }
 
-  for (const [key, options] of Object.entries(ENUM_EXTRA_FIELDS)) {
+  for (const [key, optionsOrType] of Object.entries(ENUM_EXTRA_FIELDS)) {
     if (!(key in body)) continue;
     const value = body[key] === null || body[key] === undefined ? '' : String(body[key]).trim();
     if (!value) continue; // 留空时沿用数据库默认值，不写 NULL
+    const options = Array.isArray(optionsOrType) ? optionsOrType : dictValues(optionsOrType);
     if (!options.includes(value)) bad(`${FIELD_LABELS[key]} 只能是：${options.join(' / ')}`);
     if (value !== (current[key] || '')) push(key, value);
   }
@@ -1037,10 +1040,14 @@ function getStats(user) {
 
 function getMeta(user) {
   const dictRows = db.prepare('SELECT type, value FROM dicts ORDER BY id').all();
-  const dicts = { deviceType: [], cardType: [] };
+  const dicts = { deviceType: [], cardType: [], operatingStatus: [], vehicleType: [], faultType: [] };
+  const dictKey = {
+    device_type: 'deviceType', card_type: 'cardType',
+    operating_status: 'operatingStatus', vehicle_type: 'vehicleType', fault_type: 'faultType'
+  };
   for (const d of dictRows) {
-    if (d.type === 'device_type') dicts.deviceType.push(d.value);
-    if (d.type === 'card_type') dicts.cardType.push(d.value);
+    const key = dictKey[d.type];
+    if (key) dicts[key].push(d.value);
   }
   const engineers = db.prepare("SELECT id, name, phone, active FROM users WHERE role = '安装工程师' AND active = 1 ORDER BY id").all();
   const overview = {
@@ -1058,7 +1065,7 @@ function addDict(user, body) {
   requireRole(user, ['系统管理员']);
   const type = body.type;
   const value = String(body.value || '').trim();
-  if (!['device_type', 'card_type'].includes(type) || !value) bad('字典类型或取值不合法');
+  if (!DICT_TYPES.includes(type) || !value) bad('字典类型或取值不合法');
   if (db.prepare('SELECT id FROM dicts WHERE type = ? AND value = ?').get(type, value)) bad('该取值已存在');
   const r = insert('dicts', { type, value });
   return { id: Number(r.lastInsertRowid) };
@@ -1088,11 +1095,30 @@ function updateDict(user, id, body) {
     let updatedRecords = 0;
     if (item.type === 'device_type') {
       const r = db.prepare('UPDATE workorders SET device_type = ? WHERE device_type = ?').run(value, item.value);
-      updatedRecords = Number(r.changes);
+      updatedRecords += Number(r.changes);
     }
     if (item.type === 'card_type') {
       const r = db.prepare('UPDATE sim_cards SET card_type = ? WHERE card_type = ?').run(value, item.value);
-      updatedRecords = Number(r.changes);
+      updatedRecords += Number(r.changes);
+    }
+    if (item.type === 'operating_status') {
+      const r = db.prepare('UPDATE workorders SET operating_status = ? WHERE operating_status = ?').run(value, item.value);
+      updatedRecords += Number(r.changes);
+    }
+    if (item.type === 'vehicle_type') {
+      const r = db.prepare('UPDATE workorders SET vehicle_type = ? WHERE vehicle_type = ?').run(value, item.value);
+      updatedRecords += Number(r.changes);
+    }
+    if (item.type === 'fault_type') {
+      // fault_types 存的是 JSON 数组字符串，需逐行解析后替换数组内的旧取值
+      const rows = db.prepare('SELECT id, fault_types FROM workorders WHERE fault_types LIKE ?')
+        .all(`%${item.value}%`);
+      for (const row of rows) {
+        const next = parseFaultTypes(row.fault_types).map((v) => (v === item.value ? value : v));
+        db.prepare('UPDATE workorders SET fault_types = ? WHERE id = ?')
+          .run(next.length ? JSON.stringify(next) : '', row.id);
+      }
+      updatedRecords += rows.length;
     }
     return { id, value, oldValue: item.value, updatedRecords };
   });
@@ -1103,9 +1129,18 @@ function deleteDict(user, id) {
   requireRole(user, ['系统管理员']);
   const item = db.prepare('SELECT * FROM dicts WHERE id = ?').get(id);
   if (!item) notFound('字典项不存在');
-  const used = item.type === 'device_type'
-    ? db.prepare('SELECT COUNT(*) AS c FROM workorders WHERE device_type = ?').get(item.value).c
-    : db.prepare('SELECT COUNT(*) AS c FROM sim_cards WHERE card_type = ?').get(item.value).c;
+  let used = 0;
+  if (item.type === 'device_type') {
+    used = db.prepare('SELECT COUNT(*) AS c FROM workorders WHERE device_type = ?').get(item.value).c;
+  } else if (item.type === 'card_type') {
+    used = db.prepare('SELECT COUNT(*) AS c FROM sim_cards WHERE card_type = ?').get(item.value).c;
+  } else if (item.type === 'operating_status') {
+    used = db.prepare('SELECT COUNT(*) AS c FROM workorders WHERE operating_status = ?').get(item.value).c;
+  } else if (item.type === 'vehicle_type') {
+    used = db.prepare('SELECT COUNT(*) AS c FROM workorders WHERE vehicle_type = ?').get(item.value).c;
+  } else if (item.type === 'fault_type') {
+    used = db.prepare('SELECT COUNT(*) AS c FROM workorders WHERE fault_types LIKE ?').get(`%${item.value}%`).c;
+  }
   if (used) throw new ApiError(409, `「${item.value}」已被 ${used} 条记录使用，不能删除；可先改名或改用其他取值`);
   const count = db.prepare('SELECT COUNT(*) AS c FROM dicts WHERE type = ?').get(item.type).c;
   if (count <= 1) bad('该类型至少需保留一个取值');

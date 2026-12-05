@@ -224,6 +224,12 @@ window.Views = (function () {
   function workorderNew(meta) {
     const engineerOptions = [{ value: '', label: '不指定（进入公共待处理池）' }]
       .concat(meta.engineers.map((e) => ({ value: e.id, label: `${e.name}（${e.phone}）` })));
+    const statusOptions = meta.dicts.operatingStatus && meta.dicts.operatingStatus.length
+      ? meta.dicts.operatingStatus : OPERATING_STATUS;
+    const vehicleOptions = meta.dicts.vehicleType && meta.dicts.vehicleType.length
+      ? meta.dicts.vehicleType : VEHICLE_TYPES;
+    const faultOptions = meta.dicts.faultType && meta.dicts.faultType.length
+      ? meta.dicts.faultType : FAULT_TYPES;
     return `<div class="page-head compact-head">
       <div><h2>录入工单</h2><p>带 <span style="color:#d92d20">*</span> 为必填项；司机信息可留空；编号按当日顺序自动生成</p></div>
       <button class="btn btn-outline btn-sm" data-action="nav" data-route="workorders">返回列表</button>
@@ -243,10 +249,10 @@ window.Views = (function () {
         ${UI.field('备注（选填）', 'remark', { span: 2, placeholder: '选填', compact: true })}
         ${UI.field('运维需求', 'requirement', { rows: 2, required: true, span: 3, compact: true, placeholder: '请描述客户的具体安装或维护需求' })}
         <div class="span-3 form-section-title">车辆信息</div>
-        ${UI.field('运营状况', 'operating_status', { options: OPERATING_STATUS, value: '正常', required: true, placeholder: '', compact: true })}
-        ${UI.field('车辆类型', 'vehicle_type', { options: VEHICLE_TYPES, value: '普货', required: true, placeholder: '', compact: true })}
+        ${UI.field('运营状况', 'operating_status', { options: statusOptions, value: '正常', required: true, placeholder: '', compact: true })}
+        ${UI.field('车辆类型', 'vehicle_type', { options: vehicleOptions, value: '普货', required: true, placeholder: '', compact: true })}
         <div class="span-3 form-section-title">故障与运维信息</div>
-        ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', FAULT_TYPES, [], { span: 3, compact: true })}
+        ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', faultOptions, [], { span: 3, compact: true })}
         ${UI.field('客户故障描述', 'customer_fault_desc', { rows: 2, span: 2, compact: true, placeholder: '客户反馈的故障现象' })}
         ${UI.field('本次维护使用配件', 'used_parts', { rows: 2, compact: true, placeholder: '选填' })}
         ${UI.field('运维人员现场检查描述', 'onsite_check_desc', { rows: 2, span: 2, compact: true, placeholder: '工程师现场检查情况，可现场后补' })}
@@ -544,6 +550,9 @@ window.Views = (function () {
   function users(list, dicts = [], meta = null) {
     const device = dicts.filter((d) => d.type === 'device_type');
     const card = dicts.filter((d) => d.type === 'card_type');
+    const status = dicts.filter((d) => d.type === 'operating_status');
+    const vehicle = dicts.filter((d) => d.type === 'vehicle_type');
+    const fault = dicts.filter((d) => d.type === 'fault_type');
     const canEdit = !meta || meta.user.role === '系统管理员';
     return `<div class="page-head compact-head"><div><h2>人员与字典</h2>
         <p>账号启用 / 停用、字典新增与修改；停用工程师后其待处理工单自动退回公共池</p></div>
@@ -564,11 +573,17 @@ window.Views = (function () {
           <button class="btn ${u.active ? 'btn-danger' : 'btn-outline'} btn-sm" data-action="user-toggle" data-id="${u.id}" data-active="${u.active ? 1 : 0}">${u.active ? '停用' : '启用'}</button>
         </td>
       </tr>`).join('')}</tbody></table></div></div>
-    <div class="two-col dict-cols">
+    <div class="dict-cols">
       <div class="card"><div class="card-head"><h3>设备类别字典</h3><span class="sub">${device.length} 项 · ✎ 改名 / × 删除</span></div>
         <div class="card-body"><div class="dict-chips">${dictChips(device)}</div></div></div>
       <div class="card"><div class="card-head"><h3>SIM 卡类别字典</h3><span class="sub">${card.length} 项 · ✎ 改名 / × 删除</span></div>
         <div class="card-body"><div class="dict-chips">${dictChips(card)}</div></div></div>
+      <div class="card"><div class="card-head"><h3>运营状况字典</h3><span class="sub">${status.length} 项 · ✎ 改名 / × 删除</span></div>
+        <div class="card-body"><div class="dict-chips">${dictChips(status)}</div></div></div>
+      <div class="card"><div class="card-head"><h3>车辆类型字典</h3><span class="sub">${vehicle.length} 项 · ✎ 改名 / × 删除</span></div>
+        <div class="card-body"><div class="dict-chips">${dictChips(vehicle)}</div></div></div>
+      <div class="card"><div class="card-head"><h3>设备故障类型字典</h3><span class="sub">${fault.length} 项 · ✎ 改名 / × 删除</span></div>
+        <div class="card-body"><div class="dict-chips">${dictChips(fault)}</div></div></div>
     </div>`;
   }
 
@@ -643,7 +658,11 @@ window.Views = (function () {
       <div class="span-2 btn-row" style="margin-top:10px"><button type="submit" class="btn btn-primary">创建账号</button></div>
     </form>`,
     dictCreate: () => `<form data-form="dict-create" class="form-grid">
-      ${UI.field('字典类型', 'type', { options: [{ value: 'device_type', label: '设备类别' }, { value: 'card_type', label: '卡类别' }], required: true, span: true, placeholder: '' })}
+      ${UI.field('字典类型', 'type', { options: [
+        { value: 'device_type', label: '设备类别' }, { value: 'card_type', label: '卡类别' },
+        { value: 'operating_status', label: '运营状况' }, { value: 'vehicle_type', label: '车辆类型' },
+        { value: 'fault_type', label: '设备故障类型' }
+      ], required: true, span: true, placeholder: '' })}
       ${UI.field('取值', 'value', { required: true, span: true, placeholder: '请输入新增的字典取值' })}
       <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存</button></div>
     </form>`,
@@ -652,7 +671,14 @@ window.Views = (function () {
       ${UI.field('新取值', 'value', { value: item.value, required: true, placeholder: '请输入新的字典取值' })}
       <button type="submit" class="btn btn-primary">保存修改</button>
     </form>`,
-    editWo: (d, meta) => `<form data-form="wo-edit" data-id="${d.id}" class="form-grid">
+    editWo: (d, meta) => {
+      const statusOptions = meta.dicts.operatingStatus && meta.dicts.operatingStatus.length
+        ? meta.dicts.operatingStatus : OPERATING_STATUS;
+      const vehicleOptions = meta.dicts.vehicleType && meta.dicts.vehicleType.length
+        ? meta.dicts.vehicleType : VEHICLE_TYPES;
+      const faultOptions = meta.dicts.faultType && meta.dicts.faultType.length
+        ? meta.dicts.faultType : FAULT_TYPES;
+      return `<form data-form="wo-edit" data-id="${d.id}" class="form-grid">
       ${UI.field('工单类别', 'category', { options: ['新装', '维护'], value: d.category, required: true, placeholder: '' })}
       ${UI.field('指定工程师', 'assignee_id', {
         options: [{ value: '', label: '不指定（公共待处理池）' }].concat(meta.engineers.map((e) => ({ value: e.id, label: e.name }))),
@@ -667,10 +693,10 @@ window.Views = (function () {
       ${UI.field('维修地点', 'location', { value: d.location || '' })}
       ${UI.field('运维需求', 'requirement', { rows: 3, value: d.requirement, span: true, required: true })}
       <div class="span-2 form-section-title">车辆信息</div>
-      ${UI.field('运营状况', 'operating_status', { options: OPERATING_STATUS, value: d.operating_status || '正常', placeholder: '' })}
-      ${UI.field('车辆类型', 'vehicle_type', { options: VEHICLE_TYPES, value: d.vehicle_type || '普货', placeholder: '' })}
+      ${UI.field('运营状况', 'operating_status', { options: statusOptions, value: d.operating_status || '正常', placeholder: '' })}
+      ${UI.field('车辆类型', 'vehicle_type', { options: vehicleOptions, value: d.vehicle_type || '普货', placeholder: '' })}
       <div class="span-2 form-section-title">故障与运维信息</div>
-      ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', FAULT_TYPES, d.faultTypeList || [], { span: 2 })}
+      ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', faultOptions, d.faultTypeList || [], { span: 2 })}
       ${UI.field('客户故障描述', 'customer_fault_desc', { rows: 2, value: d.customer_fault_desc || '', span: true })}
       ${UI.field('运维人员现场检查描述', 'onsite_check_desc', { rows: 2, value: d.onsite_check_desc || '', span: true })}
       ${UI.field('本次维护使用配件', 'used_parts', { value: d.used_parts || '', span: true })}
@@ -683,7 +709,8 @@ window.Views = (function () {
       ${UI.field('硬盘容量（G）', 'hdd_capacity', { value: d.hdd_capacity || '' })}
       ${UI.field('存储类型', 'storage_type', { options: STORAGE_TYPES, value: d.storage_type || '', placeholder: '请选择' })}
       <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存修改</button></div>
-    </form>`,
+    </form>`;
+    },
     shareWo: (share) => `<div class="notice">${share.delivered
       ? '已通过企业微信群机器人推送到技术运维群。'
       : share.webhookConfigured
