@@ -80,16 +80,33 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const meta = await call('GET', 'meta', undefined, cs);
   assert(meta.data.data.dicts.deviceType.length >= 1 && meta.data.data.engineers.length >= 2, '元数据 / 字典 / 工程师列表');
 
-  // 4. 创建工单（不指定工程师 → 公共池）
-  const created = await call('POST', 'workorders', {
-    category: '新装', enterprise: `冒烟测试企业${TAG}`, plate_no: `粤TEST${TAG}`,
+  // 4. 创建工单（不指定工程师 → 公共池），同时验证新增业务字段
+  const enterpriseName = `冒烟测试企业${TAG}`;
+  const woPayload = {
+    category: '新装', enterprise: enterpriseName, plate_no: `粤TEST${TAG}`,
     driver_name: '测试司机', driver_phone: '13800138999', customer_contact: '测试客户',
     device_type: '定位终端', requirement: '自动化冒烟测试：验证公共池派单与状态流转',
-    location: '深圳测试场'
-  }, cs);
+    location: '深圳测试场',
+    operating_status: '正常', vehicle_type: '渣土车',
+    fault_types: ['主机故障', '盲区故障'],
+    customer_fault_desc: '冒烟测试：客户反馈开机无画面',
+    onsite_check_desc: '冒烟测试：现场检查记录',
+    used_parts: '主机 x1',
+    device_manufacturer: '测试厂家', device_model: 'T-100', main_channels: '8 路',
+    has_bsd: '是', screen_size: '10 寸', hdd_capacity: '500', storage_type: '固态'
+  };
+  const created = await call('POST', 'workorders', woPayload, cs);
   assert(created.status === 200 && /^WO-\d{8}-\d{4}$/.test(created.data.data.code),
     '创建工单并自动生成编号', JSON.stringify(created.data));
   const woId = created.data.data.id;
+  const woNewDetail = await call('GET', `workorders/${woId}`, undefined, cs);
+  assert(woNewDetail.data.data.vehicle_type === '渣土车'
+    && woNewDetail.data.data.faultTypeList.length === 2
+    && woNewDetail.data.data.device_manufacturer === '测试厂家'
+    && woNewDetail.data.data.storage_type === '固态',
+  '新增车辆 / 故障 / 设备字段写入并回显', JSON.stringify(woNewDetail.data.data));
+  const badVehicle = await call('POST', 'workorders', { ...woPayload, enterprise: `非法车辆${TAG}`, vehicle_type: '飞船' }, cs);
+  assert(badVehicle.status === 400, '非法车辆类型被服务端拒绝');
 
   // 4b. 司机姓名与联系方式为选填
   const noDriver = await call('POST', 'workorders', {
@@ -106,6 +123,15 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     const d1 = await call('GET', `workorders/${noDriverId}`, undefined, cs);
     assert(p1.status === 200 && p2.status === 200 && d1.data.data.driver_name === '',
       '修改工单可填写并再次清空司机字段');
+    const patchExtra = await call('PATCH', `workorders/${noDriverId}`, {
+      operating_status: '过户', vehicle_type: '危运', fault_types: ['天线故障'],
+      has_bsd: '是', hdd_capacity: '1000', used_parts: '天线 x1'
+    }, cs);
+    const afterExtra = await call('GET', `workorders/${noDriverId}`, undefined, cs);
+    assert(patchExtra.status === 200 && afterExtra.data.data.operating_status === '过户'
+      && afterExtra.data.data.faultTypeList[0] === '天线故障', '新增字段可通过编辑更新并回显');
+    const badFault = await call('PATCH', `workorders/${noDriverId}`, { fault_types: ['不存在的故障'] }, cs);
+    assert(badFault.status === 400, '非法设备故障类型被拒绝');
   }
 
   // 5. 公共池可见性
@@ -141,6 +167,12 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   assert(photo.status === 200 && photo.data.data.url.startsWith('/uploads/'), '现场照片上传落盘');
   const photoRes = await fetch(`${BASE}${photo.data.data.url}`);
   assert(photoRes.status === 200, '上传照片可通过 /uploads 访问');
+  const photo2 = await call('POST', `workorders/${woId}/photos`, { image: TINY_PNG }, winner);
+  assert(photo2.status === 200, '可继续上传第二张现场照片');
+  const deleted = await call('DELETE', `workorders/${woId}/photos/${photo.data.data.id}`, undefined, winner);
+  assert(deleted.status === 200 && deleted.data.data.remaining === 1, '误传照片可删除并更新剩余张数');
+  const gone = await fetch(`${BASE}${photo.data.data.url}`);
+  assert(gone.status === 404, '已删除照片文件不可再访问');
 
   // 11. 完成工单 → SIM 自动置为已使用
   const completed = await call('POST', `workorders/${woId}/complete`, { process_note: '安装调试完成' }, winner);
@@ -148,6 +180,19 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const detail = await call('GET', `workorders/${woId}`, undefined, cs);
   assert(detail.data.data.sim && detail.data.data.sim.status === '已使用', '工单终结后 SIM 卡联动为「已使用」');
   assert(detail.data.data.logs.length >= 4 && detail.data.data.photos.length === 1, '操作时间轴与照片记录完整');
+
+  // 11b. 分享到技术运维群 + 操作日志
+  const share = await call('POST', `workorders/${woId}/share`, {}, cs);
+  assert(share.status === 200 && share.data.data.text.includes(created.data.data.code)
+    && share.data.data.text.includes('渣土车') && typeof share.data.data.delivered === 'boolean',
+  '客服可生成技术运维群派单文案', JSON.stringify(share.data));
+  const engShare = await call('POST', `workorders/${woId}/share`, {}, eng1);
+  assert(engShare.status === 403, '工程师无权分享工单到运维群');
+  const opLogs = await call('GET', `workorder-logs?code=${created.data.data.code}`, undefined, cs);
+  assert(opLogs.status === 200 && ['删除现场照片', '分享到技术运维群'].every((a) =>
+    opLogs.data.data.list.some((l) => l.action === a)), '操作日志记录照片删除与群分享');
+  const logsByAction = await call('GET', `workorder-logs?action=${encodeURIComponent('分享')}`, undefined, cs);
+  assert(logsByAction.data.data.list.some((l) => l.workorder_id === woId), '操作日志可按操作类型检索');
 
   // 12. 不需要上门 → 已关闭
   const wo2 = await call('POST', 'workorders', {
@@ -194,6 +239,33 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const csv = await fetch(`${BASE}/api/workorders/export`, { headers: { Authorization: `Bearer ${cs}` } });
   const csvText = await csv.text();
   assert(csv.status === 200 && csvText.includes('工单编号') && csvText.includes(created.data.data.code), '工单 CSV 导出含表头与数据');
+  assert(csvText.includes('运营状况') && csvText.includes('车辆类型') && csvText.includes('设备故障类型'), '工单 CSV 含新增业务字段');
+
+  // 15b. SIM 卡新列、检索、卡商与新卡类别
+  const metaCard = await call('GET', 'meta', undefined, cs);
+  const requiredCardTypes = ['小卡', '中卡', '大卡', '定向卡', '全网卡', '粤港澳卡'];
+  assert(requiredCardTypes.every((t) => metaCard.data.data.dicts.cardType.includes(t)), '卡类别字典为新六类');
+  const vendorIccid = `898600${String(Date.now()).slice(-9)}7`;
+  const vendorCard = await call('POST', 'simcards', {
+    iccid: vendorIccid, card_type: '粤港澳卡', card_vendor: '冒烟测试卡商有限公司',
+    purchase_date: new Date().toISOString().slice(0, 10)
+  }, cs);
+  assert(vendorCard.status === 200, '单张入库支持卡商全称与新卡类别');
+  const vendorList = await call('GET', `simcards?keyword=${vendorIccid}`, undefined, cs);
+  assert(vendorList.data.data.list[0] && vendorList.data.data.list[0].card_vendor === '冒烟测试卡商有限公司',
+    'SIM 卡列表显示卡商全称');
+  const simByEnterprise = await call('GET', `simcards?enterprise=${encodeURIComponent(enterpriseName)}`, undefined, cs);
+  const bound = simByEnterprise.data.data.list.find((c) => c.id === card.id);
+  assert(bound && bound.workorder_plate === `粤TEST${TAG}` && bound.workorder_vehicle_type === '渣土车'
+    && bound.workorder_device_type === '定位终端', 'SIM 卡列表显示关联工单的企业 / 车牌 / 车辆 / 设备类型');
+  const simByKeyword = await call('GET', `simcards?keyword=${encodeURIComponent(enterpriseName)}`, undefined, cs);
+  assert(simByKeyword.data.data.list.some((c) => c.id === card.id), '关键词支持按企业名称检索 SIM 卡');
+  const simByPlate = await call('GET', `simcards?plateNo=${encodeURIComponent(`粤TEST${TAG}`)}`, undefined, cs);
+  assert(simByPlate.data.data.list.some((c) => c.id === card.id), '可按车牌检索 SIM 卡');
+  const simCsv = await fetch(`${BASE}/api/simcards/export`, { headers: { Authorization: `Bearer ${cs}` } });
+  const simCsvText = await simCsv.text();
+  assert(simCsv.status === 200 && ['卡商全称', '企业名称', '车牌', '车辆类型', '设备类型'].every((h) => simCsvText.includes(h)),
+    'SIM 卡 CSV 导出含新增列');
 
   // 16. 权限隔离
   const forbidden = await call('POST', 'workorders', { category: '新装' }, eng1);

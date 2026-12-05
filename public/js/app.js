@@ -13,6 +13,7 @@
     { route: 'workorders', label: '工单管理', icon: '▤', roles: ['客服', '安装工程师', '系统管理员'] },
     { route: 'simcards', label: 'SIM 卡管理', icon: '▣', roles: ['客服', '安装工程师', '系统管理员'] },
     { route: 'stats', label: '统计报表', icon: '◫', roles: ['客服', '系统管理员'] },
+    { route: 'logs', label: '操作日志', icon: '◷', roles: ['客服', '安装工程师', '系统管理员'] },
     { route: 'users', label: '人员与字典', icon: '⚙', roles: ['系统管理员'] }
   ];
 
@@ -21,7 +22,8 @@
     route: 'dashboard',
     filters: {
       wo: { tab: '', keyword: '', customer: '', category: '', status: '', doneFrom: '', doneTo: '', assigneeId: '', page: 1, pageSize: 25 },
-      sim: { tab: '', keyword: '', cardType: '', holderId: '', page: 1, pageSize: 20 }
+      sim: { tab: '', keyword: '', enterprise: '', plateNo: '', cardType: '', holderId: '', page: 1, pageSize: 20 },
+      logs: { code: '', action: '', actor: '', dateFrom: '', dateTo: '', page: 1, pageSize: 25 }
     },
     selectedSims: new Set(),
     simList: [],
@@ -115,7 +117,17 @@
     const f = state.filters.sim;
     return {
       page: f.page, pageSize: f.pageSize, status: f.tab,
-      keyword: f.keyword, cardType: f.cardType, holderId: f.holderId
+      keyword: f.keyword, enterprise: f.enterprise, plateNo: f.plateNo,
+      cardType: f.cardType, holderId: f.holderId
+    };
+  }
+
+  function buildLogParams() {
+    const f = state.filters.logs;
+    return {
+      page: f.page, pageSize: f.pageSize,
+      code: f.code, action: f.action, actor: f.actor,
+      dateFrom: f.dateFrom, dateTo: f.dateTo
     };
   }
 
@@ -149,6 +161,10 @@
           break;
         }
         case 'stats': pageEl().innerHTML = Views.stats(await Api.stats()); break;
+        case 'logs': {
+          const data = await Api.get('workorder-logs', buildLogParams());
+          pageEl().innerHTML = Views.operationLogs(state, data, state.meta); break;
+        }
         case 'users': {
           const [userList, dictList] = await Promise.all([Api.get('users'), Api.get('dicts')]);
           state.userList = userList;
@@ -180,6 +196,12 @@
   function formObject(form) {
     const data = {};
     new FormData(form).forEach((v, k) => { data[k] = typeof v === 'string' ? v.trim() : v; });
+    // FormData 对同名 checkbox 只保留最后一个，多选项需单独收集
+    form.querySelectorAll('input[type="checkbox"][name]').forEach((cb) => {
+      if (!cb.name) return;
+      if (!Array.isArray(data[cb.name])) data[cb.name] = [];
+      if (cb.checked && !data[cb.name].includes(cb.value)) data[cb.name].push(cb.value);
+    });
     return data;
   }
 
@@ -270,7 +292,11 @@
         render(); return;
       }
       if (a === 'sim-reset') {
-        Object.assign(state.filters.sim, { tab: '', keyword: '', cardType: '', holderId: '', page: 1 });
+        Object.assign(state.filters.sim, { tab: '', keyword: '', enterprise: '', plateNo: '', cardType: '', holderId: '', page: 1 });
+        render(); return;
+      }
+      if (a === 'logs-reset') {
+        Object.assign(state.filters.logs, { code: '', action: '', actor: '', dateFrom: '', dateTo: '', page: 1 });
         render(); return;
       }
       if (a === 'change-password') {
@@ -380,6 +406,37 @@
         await Api.post(`workorders/${id}/claim`);
         UI.toast('领取成功，工单已指派给您', 'success');
         await render(); return;
+      }
+
+      case 'share-wo': {
+        const share = await Api.post(`workorders/${id}/share`);
+        UI.modal({ title: '分享到技术运维群', body: Views.modals.shareWo(share), wide: true });
+        return;
+      }
+
+      case 'delete-photo':
+        confirmModal('删除现场照片', '删除后不可恢复，此操作会记入工单操作日志。', 'delete-photo-do',
+          { woId: Number(id), photoId: Number(el.dataset.photoId) });
+        return;
+
+      case 'delete-photo-do': {
+        const { woId, photoId } = state.modalContext;
+        await Api.del(`workorders/${woId}/photos/${photoId}`);
+        UI.closeModal(); UI.toast('照片已删除', 'success'); await render(); return;
+      }
+
+      case 'copy-share': {
+        const box = document.getElementById('share-text');
+        if (!box) return;
+        try {
+          await navigator.clipboard.writeText(box.value);
+          UI.toast('派单文案已复制，可直接粘贴到技术运维群', 'success');
+        } catch (_) {
+          box.select();
+          document.execCommand('copy');
+          UI.toast('派单文案已复制', 'success');
+        }
+        return;
       }
 
       case 'edit-wo': {
@@ -569,7 +626,16 @@
       case 'wo-create': {
         const r = await Api.post('workorders', data);
         UI.toast(`工单 ${r.code} 创建成功`, 'success');
-        navigate(`workorders/${r.id}`); return;
+        navigate(`workorders/${r.id}`);
+        if (['客服', '系统管理员'].includes(state.meta.user.role)) {
+          try {
+            const share = await Api.post(`workorders/${r.id}/share`);
+            UI.modal({ title: '分享到技术运维群', body: Views.modals.shareWo(share), wide: true });
+          } catch (err) {
+            UI.toast('工单已创建，分享文案可稍后在详情页生成', 'info');
+          }
+        }
+        return;
       }
 
       case 'wo-edit': {
@@ -601,6 +667,10 @@
         Object.assign(state.filters.sim, data, { page: 1 });
         await render(); return;
 
+      case 'logs-filter':
+        Object.assign(state.filters.logs, data, { page: 1 });
+        await render(); return;
+
       case 'sim-create': {
         await Api.post('simcards', data);
         UI.closeModal(); UI.toast('SIM 卡已入库', 'success'); await render(); return;
@@ -614,6 +684,7 @@
           return {
             iccid: cols[0], card_type: cols[1], imei: cols[2] || null,
             carrier: cols[3] || null, batch_no: cols[4] || null,
+            card_vendor: cols[5] || null,
             purchase_date: data.purchase_date || undefined
           };
         });

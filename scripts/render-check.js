@@ -19,7 +19,7 @@ const V = sandbox.window.Views;
 const ts = new Date().toISOString();
 const meta = {
   user: { id: 1, name: '张敏', role: '客服', phone: '13800138001' },
-  dicts: { deviceType: ['定位终端', '车载视频终端'], cardType: ['小流量卡', '全网卡'] },
+  dicts: { deviceType: ['定位终端', '车载视频终端'], cardType: ['小卡', '中卡', '大卡', '定向卡', '全网卡', '粤港澳卡'] },
   engineers: [{ id: 2, name: '李工', phone: '13800138002' }, { id: 3, name: '王工', phone: '13800138003' }],
   overview: { myPending: 1, myProcessing: 2, publicPool: 3, totalPending: 4, pendingReturn: 1, simInStock: 5 },
   mySims: []
@@ -38,13 +38,19 @@ const stats = {
 const state = {
   filters: {
     wo: { tab: '', keyword: '', customer: '', category: '', status: '', doneFrom: '', doneTo: '', assigneeId: '', page: 1, pageSize: 20 },
-    sim: { tab: '', keyword: '', cardType: '', holderId: '', page: 1, pageSize: 20 }
+    sim: { tab: '', keyword: '', enterprise: '', plateNo: '', cardType: '', holderId: '', page: 1, pageSize: 20 },
+    logs: { code: '', action: '', actor: '', dateFrom: '', dateTo: '', page: 1, pageSize: 25 }
   }
 };
 const wo = {
   id: 1, code: 'WO-20261204-0001', order_date: '2026-12-04', category: '新装', assignee_id: 2,
   enterprise: '测试企业', plate_no: '粤BD12345', driver_name: '陈师傅', driver_phone: '13800138101',
   customer_contact: '陈经理', device_type: '定位终端', requirement: '安装调试', location: '深圳', remark: '',
+  operating_status: '正常', vehicle_type: '客运', fault_types: '["主机故障"]',
+  faultTypeList: ['主机故障'], customer_fault_desc: '客户反馈开机无画面',
+  onsite_check_desc: '', used_parts: '', device_manufacturer: '海康威视',
+  device_model: 'DS-MP7808', main_channels: '8 路', has_bsd: '否',
+  screen_size: '7 寸', hdd_capacity: '500', storage_type: '机械',
   status: '已接收任务', feedback: '司机反馈测试', process_note: '', cancel_reason: null,
   sim_id: 8, received_at: ts, completed_at: null, closed_at: null, cancelled_at: null,
   created_by: 1, created_at: ts,
@@ -58,9 +64,19 @@ const woData = { list: [{ ...wo, assignee_name: '李工', sim_iccid: wo.sim.icci
 const simData = {
   list: [{
     id: 8, iccid: '89860012345678900008', iccidMasked: '898600********0008',
-    card_type: '全网卡', carrier: '移动', imei: '86100000000000001', status: '使用中',
+    card_type: '全网卡', card_vendor: '深圳市迅捷通信有限公司', carrier: '移动',
+    imei: '86100000000000001', status: '使用中',
     holder_id: 2, holder_name: '李工', issued_at: ts, purchase_date: '2026-12-03',
-    batch_no: 'BATCH-001', workorder_code: wo.code, pending_return: 0
+    batch_no: 'BATCH-001', workorder_code: wo.code, pending_return: 0,
+    workorder_enterprise: '测试企业', workorder_plate: '粤BD12345',
+    workorder_vehicle_type: '客运', workorder_device_type: '定位终端'
+  }], total: 1, page: 1, pageSize: 20
+};
+const logData = {
+  list: [{
+    workorder_id: wo.id, workorder_code: wo.code, enterprise: '测试企业',
+    plate_no: '粤BD12345', action: '分享到技术运维群', actor_name: '张敏',
+    detail: '已生成分享文案', created_at: ts
   }], total: 1, page: 1, pageSize: 20
 };
 const users = [{
@@ -104,6 +120,42 @@ const cases = [
   ['modal:dictCreate', () => V.modals.dictCreate()],
   ['modal:dictEdit', () => V.modals.dictEdit({ id: 1, value: '定位终端' })],
   ['modal:editWo', () => V.modals.editWo(wo, meta)],
+  ['operationLogs', () => V.operationLogs(state, logData, meta)],
+  ['workorders（运营状况 / 车辆类型列）', () => {
+    const html = V.workorders(state, woData, meta);
+    if (!html.includes('运营 / 车辆') || !html.includes('客运')) throw new Error('运营状况 / 车辆类型列缺失');
+    return html;
+  }],
+  ['workorderDetail（新增字段与照片删除）', () => {
+    const html = V.workorderDetail(wo, meta);
+    if (!html.includes('车辆与故障信息') || !html.includes('设备配置') || !html.includes('delete-photo')) {
+      throw new Error('新增区块或照片删除按钮缺失');
+    }
+    return html;
+  }],
+  ['simcards（企业 / 车牌 / 车辆 / 设备列）', () => {
+    const html = V.simcards(state, simData, meta);
+    for (const s of ['企业名称 / 车牌', '车辆类型 / 设备类型', '卡商全称']) {
+      if (!html.includes(s)) throw new Error(`缺失列：${s}`);
+    }
+    return html;
+  }],
+  ['modal:editWo（新增业务字段）', () => {
+    const html = V.modals.editWo(wo, meta);
+    if (!html.includes('name="fault_types"') || !html.includes('name="operating_status"')) {
+      throw new Error('编辑弹窗缺少新字段');
+    }
+    return html;
+  }],
+  ['modal:simCreate（卡商全称）', () => {
+    const html = V.modals.simCreate(meta);
+    if (!html.includes('name="card_vendor"')) throw new Error('卡商全称字段缺失');
+    return html;
+  }],
+  ['modal:shareWo', () => V.modals.shareWo({
+    text: '【德行工单 · 外地技术运维派单】\n工单编号：WO-20261204-0001',
+    delivered: false, webhookConfigured: false, error: null
+  })],
   ['modal:photoZoom', () => V.modals.photoZoom('/uploads/a.jpg')]
 ];
 

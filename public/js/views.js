@@ -77,12 +77,33 @@ window.UI = (function () {
       ${control}${help ? `<div class="help-text">${esc(help)}</div>` : ''}
     </label>`;
   }
-  return { esc, dt, date, truncate, woTag, simTag, empty, pagination, toast, modal, closeModal, option, field };
+  function checkboxes(label, name, options, selected = [], opts = {}) {
+    const { span = false, compact = false, help = '' } = opts;
+    const values = Array.isArray(selected) ? selected : [];
+    const boxes = options.map((v) => {
+      const checked = values.includes(v) ? 'checked' : '';
+      return `<label class="check-item"><input type="checkbox" class="checkbox" name="${esc(name)}" value="${esc(v)}" ${checked}>${esc(v)}</label>`;
+    }).join('');
+    const spanClass = span === 3 ? 'span-3' : span ? 'span-2' : '';
+    return `<div class="field ${spanClass}">
+      <span class="field-label">${esc(label)}</span>
+      <div class="check-grid${compact ? ' input-sm' : ''}">${boxes}</div>
+      ${help ? `<div class="help-text">${esc(help)}</div>` : ''}
+    </div>`;
+  }
+  return { esc, dt, date, truncate, woTag, simTag, empty, pagination, toast, modal, closeModal, option, field, checkboxes };
 })();
 
 window.Views = (function () {
   const E = UI.esc;
   const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const OPERATING_STATUS = ['正常', '注销', '过户'];
+  const VEHICLE_TYPES = ['客运', '危运', '渣土车', '搅拌车', '普货'];
+  const FAULT_TYPES = [
+    '主机故障', '显示屏故障', '录像通道故障', '流量卡故障',
+    '硬盘故障', '司机卡故障', '盲区故障', '天线故障'
+  ];
+  const STORAGE_TYPES = ['固态', '机械', 'SD 卡'];
 
   /* ---------------- 工作台 ---------------- */
   function dashboard(meta, stats) {
@@ -177,12 +198,13 @@ window.Views = (function () {
         <button type="button" class="btn btn-outline btn-sm" data-action="wo-reset">重置</button>
       </form>
       <div class="table-wrap">${data.list.length ? `<table class="data table-compact"><thead><tr>
-        <th>工单编号</th><th>日期 / 类别</th><th>企业 / 车牌</th><th>司机 / 客户</th><th>运维需求</th>
+        <th>工单编号</th><th>日期 / 类别</th><th>企业 / 车牌</th><th>运营 / 车辆</th><th>司机 / 客户</th><th>运维需求</th>
         <th>状态</th><th>处理工程师</th><th>SIM</th><th>操作</th>
       </tr></thead><tbody>${data.list.map((r) => `<tr>
         <td data-label="工单编号"><div class="cell-title mono">${E(r.code)}</div><div class="cell-sub">${E(r.device_type)}</div></td>
         <td data-label="日期 / 类别">${E(r.order_date)}<div class="cell-sub">${E(r.category)}</div></td>
         <td data-label="企业 / 车牌"><div class="cell-title">${E(UI.truncate(r.enterprise, 16))}</div><div class="cell-sub mono">${E(r.plate_no)}</div></td>
+        <td data-label="运营 / 车辆">${E(r.operating_status || '—')}<div class="cell-sub">${E(r.vehicle_type || '—')}</div></td>
         <td data-label="司机 / 客户">${E(r.driver_name || '—')}<div class="cell-sub">${E(r.customer_contact || '—')} · ${E(r.driver_phone || '—')}</div></td>
         <td data-label="运维需求" class="muted">${E(UI.truncate(r.requirement || r.remark, 24))}</td>
         <td data-label="状态">${UI.woTag(r.status)}</td>
@@ -220,6 +242,22 @@ window.Views = (function () {
         ${UI.field('维修地点（选填）', 'location', { placeholder: '可为空', compact: true })}
         ${UI.field('备注（选填）', 'remark', { span: 2, placeholder: '选填', compact: true })}
         ${UI.field('运维需求', 'requirement', { rows: 2, required: true, span: 3, compact: true, placeholder: '请描述客户的具体安装或维护需求' })}
+        <div class="span-3 form-section-title">车辆信息</div>
+        ${UI.field('运营状况', 'operating_status', { options: OPERATING_STATUS, value: '正常', required: true, placeholder: '', compact: true })}
+        ${UI.field('车辆类型', 'vehicle_type', { options: VEHICLE_TYPES, value: '普货', required: true, placeholder: '', compact: true })}
+        <div class="span-3 form-section-title">故障与运维信息</div>
+        ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', FAULT_TYPES, [], { span: 3, compact: true })}
+        ${UI.field('客户故障描述', 'customer_fault_desc', { rows: 2, span: 2, compact: true, placeholder: '客户反馈的故障现象' })}
+        ${UI.field('本次维护使用配件', 'used_parts', { rows: 2, compact: true, placeholder: '选填' })}
+        ${UI.field('运维人员现场检查描述', 'onsite_check_desc', { rows: 2, span: 2, compact: true, placeholder: '工程师现场检查情况，可现场后补' })}
+        <div class="span-3 form-section-title">设备信息</div>
+        ${UI.field('设备厂家', 'device_manufacturer', { compact: true, placeholder: '选填' })}
+        ${UI.field('设备型号', 'device_model', { compact: true, placeholder: '选填' })}
+        ${UI.field('主机路数', 'main_channels', { compact: true, placeholder: '如 4 路 / 8 路' })}
+        ${UI.field('是否配备 BSD 盲区', 'has_bsd', { options: ['否', '是'], value: '否', placeholder: '', compact: true })}
+        ${UI.field('显示屏尺寸', 'screen_size', { compact: true, placeholder: '如 7 寸' })}
+        ${UI.field('硬盘容量（G）', 'hdd_capacity', { compact: true, placeholder: '如 500', attrs: 'inputmode="numeric"' })}
+        ${UI.field('存储类型', 'storage_type', { options: STORAGE_TYPES, value: '', placeholder: '请选择', compact: true })}
         <div class="span-3 btn-row compact-actions">
           <button type="submit" class="btn btn-primary">提交工单</button>
           <button type="reset" class="btn btn-outline">清空</button>
@@ -282,8 +320,12 @@ window.Views = (function () {
       actionBar = `<div class="wo-actions"><span class="muted">该工单已指派给 ${E(d.assignee ? d.assignee.name : '其他工程师')}，您无法处理。</span></div>`;
     }
 
+    const canDeletePhoto = isStaff || (isEng && mine && canAct);
     const photos = d.photos.length
-      ? d.photos.map((p) => `<img src="${E(p.url)}" alt="现场照片" data-action="zoom-photo" data-src="${E(p.url)}">`).join('')
+      ? d.photos.map((p) => `<div class="photo-item">
+          <img src="${E(p.url)}" alt="现场照片" data-action="zoom-photo" data-src="${E(p.url)}">
+          ${canDeletePhoto ? `<button type="button" class="photo-del" data-action="delete-photo" data-id="${d.id}" data-photo-id="${p.id}" title="删除误传照片">×</button>` : ''}
+        </div>`).join('')
       : '<span class="muted">暂无现场照片</span>';
     const upload = mine && canAct
       ? `<label class="photo-upload"><input type="file" accept="image/*" capture="environment" data-action="upload-photo" data-id="${d.id}"><span>+ 上传照片</span></label>`
@@ -302,6 +344,7 @@ window.Views = (function () {
       <div><h2>工单详情 <span class="mono muted" style="font-size:15px">${E(d.code)}</span></h2>
         <p>创建于 ${UI.dt(d.created_at)} · 创建人 ${E(d.creator ? d.creator.name : '—')}</p></div>
       <div class="btn-row"><button class="btn btn-outline btn-sm" data-action="nav" data-route="workorders">返回列表</button>
+        ${isStaff ? `<button class="btn btn-outline btn-sm" data-action="share-wo" data-id="${d.id}">分享到技术运维群</button>` : ''}
         ${isStaff && canAct ? `<button class="btn btn-outline btn-sm" data-action="edit-wo" data-id="${d.id}">修改工单</button>` : ''}
         ${isStaff && !['已完成', '已取消'].includes(d.status) ? `<button class="btn btn-danger btn-sm" data-action="cancel-wo" data-id="${d.id}">作废工单</button>` : ''}
       </div>
@@ -323,6 +366,29 @@ window.Views = (function () {
             ${kv('完成 / 关闭', `${UI.dt(d.completed_at)} / ${UI.dt(d.closed_at)}`)}
             ${kv('运维需求', E(d.requirement || '—'), true)}
             ${d.remark ? kv('备注', E(d.remark), true) : ''}
+          </div>
+        </section>
+        <section class="wo-section">
+          <h4>车辆与故障信息</h4>
+          <div class="kv-grid kv-3">
+            ${kv('运营状况', E(d.operating_status || '—'))}
+            ${kv('车辆类型', E(d.vehicle_type || '—'))}
+            ${kv('设备故障类型', d.faultTypeList && d.faultTypeList.length ? E(d.faultTypeList.join('、')) : '—')}
+            ${kv('客户故障描述', E(d.customer_fault_desc || '—'), true)}
+            ${kv('运维人员现场检查描述', E(d.onsite_check_desc || '—'), true)}
+            ${kv('本次维护使用配件', E(d.used_parts || '—'), true)}
+          </div>
+        </section>
+        <section class="wo-section">
+          <h4>设备配置</h4>
+          <div class="kv-grid kv-4">
+            ${kv('设备厂家', E(d.device_manufacturer || '—'))}
+            ${kv('设备型号', E(d.device_model || '—'))}
+            ${kv('主机路数', E(d.main_channels || '—'))}
+            ${kv('是否配备 BSD 盲区', E(d.has_bsd || '—'))}
+            ${kv('显示屏尺寸', E(d.screen_size || '—'))}
+            ${kv('硬盘容量', d.hdd_capacity ? `${E(d.hdd_capacity)} G` : '—')}
+            ${kv('存储类型', E(d.storage_type || '—'))}
           </div>
         </section>
         <section class="wo-section">
@@ -366,7 +432,9 @@ window.Views = (function () {
     </div>
     <div class="tabs">${simTabs.map((t) => `<button class="tab ${f.tab === t.key ? 'active' : ''}" data-action="sim-tab" data-tab="${E(t.key)}">${E(t.label)}</button>`).join('')}</div>
     <form class="card filter-bar" data-form="sim-filter">
-      <div class="filter-item">${UI.field('关键词', 'keyword', { value: f.keyword, placeholder: 'ICCID / IMEI / 批次号' })}</div>
+      <div class="filter-item">${UI.field('关键词', 'keyword', { value: f.keyword, placeholder: 'ICCID / 卡号 / 企业 / 车牌' })}</div>
+      <div class="filter-item">${UI.field('企业名称', 'enterprise', { value: f.enterprise, placeholder: '企业名称' })}</div>
+      <div class="filter-item">${UI.field('车牌', 'plateNo', { value: f.plateNo, placeholder: '车牌号码' })}</div>
       <div class="filter-item">${UI.field('卡类别', 'cardType', { options: meta.dicts.cardType, value: f.cardType, placeholder: '全部' })}</div>
       ${isStaff ? `<div class="filter-item">${UI.field('领用工程师', 'holderId', { options: meta.engineers.map((e) => ({ value: e.id, label: e.name })), value: f.holderId, placeholder: '全部' })}</div>` : ''}
       <div class="filter-actions"><button type="submit" class="btn btn-primary">查询</button><button type="button" class="btn btn-outline" data-action="sim-reset">重置</button></div>
@@ -381,12 +449,16 @@ window.Views = (function () {
       </div>` : ''}
       <div class="table-wrap">${data.list.length ? `<table class="data"><thead><tr>
         ${selectable ? '<th class="cell-check" style="width:36px"></th>' : ''}
-        <th>ICCID</th><th>卡类别 / 运营商</th><th>关联设备 IMEI</th><th>状态</th>
+        <th>ICCID</th><th>卡类别 / 运营商</th><th>卡商全称</th><th>企业名称 / 车牌</th>
+        <th>车辆类型 / 设备类型</th><th>关联设备 IMEI</th><th>状态</th>
         <th>领用工程师</th><th>领用时间</th><th>关联工单</th><th>采购 / 批次</th><th>操作</th>
       </tr></thead><tbody>${data.list.map((r) => `<tr>
         ${selectable ? `<td class="cell-check"><input type="checkbox" class="checkbox" data-sim-id="${r.id}" ${['在库', '已领用'].includes(r.status) || r.pending_return ? '' : 'disabled'}></td>` : ''}
         <td data-label="ICCID"><div class="cell-title mono">${E(r.iccidMasked)}</div><div class="cell-sub mono">${E(r.iccid)}</div></td>
         <td data-label="卡类别 / 运营商">${E(r.card_type)}<div class="cell-sub">${E(r.carrier || '—')}</div></td>
+        <td data-label="卡商全称">${E(r.card_vendor || '—')}</td>
+        <td data-label="企业名称 / 车牌"><div class="cell-title">${E(UI.truncate(r.workorder_enterprise || '—', 14))}</div><div class="cell-sub mono">${E(r.workorder_plate || '—')}</div></td>
+        <td data-label="车辆类型 / 设备类型">${E(r.workorder_vehicle_type || '—')}<div class="cell-sub">${E(r.workorder_device_type || '—')}</div></td>
         <td data-label="关联设备 IMEI" class="mono">${E(r.imei || '—')}</td>
         <td data-label="状态">${UI.simTag(r.status)}${r.pending_return ? '<div class="cell-sub" style="color:#b54708">待确认回收</div>' : ''}</td>
         <td data-label="领用工程师">${E(r.holder_name || '—')}</td>
@@ -426,6 +498,39 @@ window.Views = (function () {
     </div>
     <div class="card" style="margin-top:14px"><div class="card-head"><h3>SIM 卡状态分布</h3><span class="sub">共 ${sc.total} 张 · 待确认回收 ${sc.pendingReturn} 张</span></div>
       <div class="card-body">${simRows}</div></div>`;
+  }
+
+  /* ---------------- 操作日志 ---------------- */
+  function operationLogs(state, data, meta) {
+    const f = state.filters.logs;
+    return `<div class="page-head compact-head">
+      <div><h2>操作日志</h2><p>记录工单创建、修改、派单、处理、照片删除与分享等全部操作</p></div>
+      <button class="btn btn-outline btn-sm" data-action="logs-reset">重置筛选</button>
+    </div>
+    <div class="card wo-panel">
+      <form class="wo-filter-row" data-form="logs-filter">
+        <input class="input input-sm" name="code" placeholder="工单编号" value="${E(f.code)}">
+        <input class="input input-sm" name="action" placeholder="操作类型，如 创建工单 / 分享" value="${E(f.action)}">
+        <input class="input input-sm" name="actor" placeholder="操作人姓名" value="${E(f.actor)}">
+        <span class="date-range"><span>操作日期</span>
+          <input class="input input-sm" type="date" name="dateFrom" value="${E(f.dateFrom)}">
+          <i>~</i>
+          <input class="input input-sm" type="date" name="dateTo" value="${E(f.dateTo)}">
+        </span>
+        <button type="submit" class="btn btn-primary btn-sm">查询</button>
+      </form>
+      <div class="table-wrap">${data.list.length ? `<table class="data table-compact"><thead><tr>
+        <th>操作时间</th><th>工单编号</th><th>企业 / 车牌</th><th>操作</th><th>操作人</th><th>详情</th>
+      </tr></thead><tbody>${data.list.map((l) => `<tr>
+        <td data-label="操作时间" class="muted">${UI.dt(l.created_at)}</td>
+        <td data-label="工单编号" class="mono"><button class="btn btn-ghost btn-sm" data-action="open-wo" data-id="${l.workorder_id}">${E(l.workorder_code)}</button></td>
+        <td data-label="企业 / 车牌"><div class="cell-title">${E(UI.truncate(l.enterprise, 16))}</div><div class="cell-sub mono">${E(l.plate_no || '—')}</div></td>
+        <td data-label="操作"><span class="tag tag-closed">${E(l.action)}</span></td>
+        <td data-label="操作人">${E(l.actor_name || '系统')}</td>
+        <td data-label="详情" class="muted">${E(l.detail || '—')}</td>
+      </tr>`).join('')}</tbody></table>` : UI.empty('暂无操作记录')}</div>
+      ${UI.pagination(data.page, data.pageSize, data.total)}
+    </div>`;
   }
 
   /* ---------------- 人员与字典（含字典改名 / 删除） ---------------- */
@@ -478,6 +583,7 @@ window.Views = (function () {
     simCreate: (meta) => `<form data-form="sim-create" class="form-grid">
       ${UI.field('ICCID', 'iccid', { required: true, placeholder: '6~22 位数字', help: 'SIM 卡唯一标识，不可重复' })}
       ${UI.field('卡类别', 'card_type', { options: meta.dicts.cardType, value: meta.dicts.cardType[0] || '', required: true, placeholder: '' })}
+      ${UI.field('卡商全称', 'card_vendor', { span: true, placeholder: '如 深圳市迅捷通信有限公司（选填）' })}
       ${UI.field('关联设备 IMEI', 'imei', { placeholder: '选填，终端设备编号' })}
       ${UI.field('运营商', 'carrier', { placeholder: '如 移动 / 联通 / 电信' })}
       ${UI.field('采购日期', 'purchase_date', { type: 'date', value: today(), required: true })}
@@ -485,10 +591,10 @@ window.Views = (function () {
       ${UI.field('备注', 'remark', { span: true, placeholder: '选填' })}
       <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">确认入库</button></div>
     </form>`,
-    simImport: () => `<div class="notice">每行一张卡，逗号或制表符分隔：<b>ICCID, 卡类别, IMEI, 运营商, 批次号</b>。仅 ICCID 与卡类别必填；重复 ICCID 会导致整批回滚。</div>
+    simImport: () => `<div class="notice">每行一张卡，逗号或制表符分隔：<b>ICCID, 卡类别, IMEI, 运营商, 批次号, 卡商全称</b>。仅 ICCID 与卡类别必填；重复 ICCID 会导致整批回滚。</div>
       <form data-form="sim-import">
         <div class="field"><span class="field-label">批量数据<span class="req">*</span></span>
-          <textarea class="textarea" name="text" rows="9" placeholder="89860012345678900011,小流量卡,86100000000000001,移动,BATCH-2026-002&#10;89860012345678900012,全网卡,,联通,BATCH-2026-002" required></textarea></div>
+          <textarea class="textarea" name="text" rows="9" placeholder="89860012345678900011,小卡,86100000000000001,移动,BATCH-2026-002,深圳市迅捷通信有限公司&#10;89860012345678900012,全网卡,,联通,BATCH-2026-002," required></textarea></div>
         <div class="field"><span class="field-label">采购日期</span>
           <input class="input" type="date" name="purchase_date" value="${today()}"></div>
         <button type="submit" class="btn btn-primary">解析并导入</button>
@@ -560,10 +666,34 @@ window.Views = (function () {
       ${UI.field('设备类别', 'device_type', { options: meta.dicts.deviceType, value: d.device_type, required: true, placeholder: '' })}
       ${UI.field('维修地点', 'location', { value: d.location || '' })}
       ${UI.field('运维需求', 'requirement', { rows: 3, value: d.requirement, span: true, required: true })}
+      <div class="span-2 form-section-title">车辆信息</div>
+      ${UI.field('运营状况', 'operating_status', { options: OPERATING_STATUS, value: d.operating_status || '正常', placeholder: '' })}
+      ${UI.field('车辆类型', 'vehicle_type', { options: VEHICLE_TYPES, value: d.vehicle_type || '普货', placeholder: '' })}
+      <div class="span-2 form-section-title">故障与运维信息</div>
+      ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', FAULT_TYPES, d.faultTypeList || [], { span: 2 })}
+      ${UI.field('客户故障描述', 'customer_fault_desc', { rows: 2, value: d.customer_fault_desc || '', span: true })}
+      ${UI.field('运维人员现场检查描述', 'onsite_check_desc', { rows: 2, value: d.onsite_check_desc || '', span: true })}
+      ${UI.field('本次维护使用配件', 'used_parts', { value: d.used_parts || '', span: true })}
+      <div class="span-2 form-section-title">设备信息</div>
+      ${UI.field('设备厂家', 'device_manufacturer', { value: d.device_manufacturer || '' })}
+      ${UI.field('设备型号', 'device_model', { value: d.device_model || '' })}
+      ${UI.field('主机路数', 'main_channels', { value: d.main_channels || '' })}
+      ${UI.field('是否配备 BSD 盲区', 'has_bsd', { options: ['否', '是'], value: d.has_bsd || '否', placeholder: '' })}
+      ${UI.field('显示屏尺寸', 'screen_size', { value: d.screen_size || '' })}
+      ${UI.field('硬盘容量（G）', 'hdd_capacity', { value: d.hdd_capacity || '' })}
+      ${UI.field('存储类型', 'storage_type', { options: STORAGE_TYPES, value: d.storage_type || '', placeholder: '请选择' })}
       <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存修改</button></div>
     </form>`,
+    shareWo: (share) => `<div class="notice">${share.delivered
+      ? '已通过企业微信群机器人推送到技术运维群。'
+      : share.webhookConfigured
+        ? `自动推送未成功${share.error ? `（${E(share.error)}）` : ''}，请复制下方文案手动发送。`
+        : '当前未配置群机器人 Webhook，请复制下方文案手动发送到技术运维群。'}</div>
+      <div class="field"><span class="field-label">派单文案</span>
+        <textarea class="textarea" id="share-text" rows="14" readonly>${E(share.text)}</textarea></div>
+      <div class="btn-row"><button type="button" class="btn btn-primary" data-action="copy-share">复制文案</button></div>`,
     photoZoom: (src) => `<div style="text-align:center"><img src="${E(src)}" alt="现场照片" style="max-width:100%;max-height:70vh;border-radius:8px"></div>`
   };
 
-  return { dashboard, workorders, workorderNew, workorderDetail, simcards, stats, users, modals, woTabs, simTabs };
+  return { dashboard, workorders, workorderNew, workorderDetail, simcards, stats, operationLogs, users, modals, woTabs, simTabs };
 })();

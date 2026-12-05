@@ -52,6 +52,19 @@ CREATE TABLE IF NOT EXISTS workorders (
   requirement TEXT NOT NULL,
   location TEXT,
   remark TEXT,
+  operating_status TEXT NOT NULL DEFAULT '正常',
+  vehicle_type TEXT NOT NULL DEFAULT '普货',
+  fault_types TEXT NOT NULL DEFAULT '',
+  customer_fault_desc TEXT NOT NULL DEFAULT '',
+  onsite_check_desc TEXT NOT NULL DEFAULT '',
+  used_parts TEXT NOT NULL DEFAULT '',
+  device_manufacturer TEXT NOT NULL DEFAULT '',
+  device_model TEXT NOT NULL DEFAULT '',
+  main_channels TEXT NOT NULL DEFAULT '',
+  has_bsd TEXT NOT NULL DEFAULT '否',
+  screen_size TEXT NOT NULL DEFAULT '',
+  hdd_capacity TEXT NOT NULL DEFAULT '',
+  storage_type TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT '待处理',
   feedback TEXT,
   process_note TEXT,
@@ -86,6 +99,7 @@ CREATE TABLE IF NOT EXISTS sim_cards (
   iccid TEXT NOT NULL UNIQUE,
   imei TEXT,
   card_type TEXT NOT NULL,
+  card_vendor TEXT NOT NULL DEFAULT '',
   carrier TEXT,
   purchase_date TEXT NOT NULL,
   batch_no TEXT,
@@ -112,6 +126,60 @@ CREATE TABLE IF NOT EXISTS sim_logs (
   created_at TEXT NOT NULL
 );
 `);
+
+// 卡类别新口径：用户指定六类。历史演示数据中的旧取值按下表迁移；
+// 映射规则只影响既有演示数据，如需按真实业务调整可在此处修改。
+const NEW_CARD_TYPES = ['小卡', '中卡', '大卡', '定向卡', '全网卡', '粤港澳卡'];
+const CARD_TYPE_MAP = {
+  '小流量卡': '小卡',
+  '两地大流量卡': '大卡',
+  '其他': '中卡',
+  '全网卡': '全网卡',
+  '定向卡': '定向卡'
+};
+
+function columnExists(table, column) {
+  return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+}
+
+/** 兼容已在运行的数据卷：缺列才 ADD COLUMN，不重建表、不丢历史数据 */
+function migrate() {
+  const workorderColumns = [
+    ['operating_status', "TEXT NOT NULL DEFAULT '正常'"],
+    ['vehicle_type', "TEXT NOT NULL DEFAULT '普货'"],
+    ['fault_types', "TEXT NOT NULL DEFAULT ''"],
+    ['customer_fault_desc', "TEXT NOT NULL DEFAULT ''"],
+    ['onsite_check_desc', "TEXT NOT NULL DEFAULT ''"],
+    ['used_parts', "TEXT NOT NULL DEFAULT ''"],
+    ['device_manufacturer', "TEXT NOT NULL DEFAULT ''"],
+    ['device_model', "TEXT NOT NULL DEFAULT ''"],
+    ['main_channels', "TEXT NOT NULL DEFAULT ''"],
+    ['has_bsd', "TEXT NOT NULL DEFAULT '否'"],
+    ['screen_size', "TEXT NOT NULL DEFAULT ''"],
+    ['hdd_capacity', "TEXT NOT NULL DEFAULT ''"],
+    ['storage_type', "TEXT NOT NULL DEFAULT ''"]
+  ];
+  for (const [name, ddl] of workorderColumns) {
+    if (!columnExists('workorders', name)) db.exec(`ALTER TABLE workorders ADD COLUMN ${name} ${ddl}`);
+  }
+  if (!columnExists('sim_cards', 'card_vendor')) {
+    db.exec("ALTER TABLE sim_cards ADD COLUMN card_vendor TEXT NOT NULL DEFAULT ''");
+  }
+
+  for (const row of db.prepare("SELECT id, value FROM dicts WHERE type = 'card_type'").all()) {
+    if (NEW_CARD_TYPES.includes(row.value)) continue;
+    const target = CARD_TYPE_MAP[row.value] || '中卡';
+    const exists = db.prepare("SELECT id FROM dicts WHERE type = 'card_type' AND value = ?").get(target);
+    db.prepare('UPDATE sim_cards SET card_type = ? WHERE card_type = ?').run(target, row.value);
+    if (exists) db.prepare('DELETE FROM dicts WHERE id = ?').run(row.id);
+    else db.prepare('UPDATE dicts SET value = ? WHERE id = ?').run(target, row.id);
+  }
+  for (const value of NEW_CARD_TYPES) {
+    if (!db.prepare("SELECT id FROM dicts WHERE type = 'card_type' AND value = ?").get(value)) {
+      insert('dicts', { type: 'card_type', value });
+    }
+  }
+}
 
 function insert(table, obj) {
   const keys = Object.keys(obj);
@@ -153,8 +221,11 @@ function seed() {
   for (const value of ['定位终端', '车载视频终端', '驾驶辅助设备', '行驶记录仪', '其他']) {
     insert('dicts', { type: 'device_type', value });
   }
-  for (const value of ['小流量卡', '全网卡', '定向卡', '两地大流量卡', '其他']) {
-    insert('dicts', { type: 'card_type', value });
+  // 卡类别字典由 migrate() 统一创建，避免新库初始化时重复插入
+  for (const value of NEW_CARD_TYPES) {
+    if (!db.prepare("SELECT id FROM dicts WHERE type = 'card_type' AND value = ?").get(value)) {
+      insert('dicts', { type: 'card_type', value });
+    }
   }
 
   const prefix = today.replace(/-/g, '');
@@ -165,6 +236,10 @@ function seed() {
       enterprise: '深圳市德行物流有限公司', plate_no: '粤BD12345', driver_name: '陈师傅',
       driver_phone: '13800138101', customer_contact: '陈经理', device_type: '车载视频终端',
       requirement: '新车安装车载视频终端并完成调试', location: '深圳宝安停车场',
+      operating_status: '正常', vehicle_type: '客运',
+      fault_types: JSON.stringify(['主机故障']), customer_fault_desc: '客户反馈开机后无画面',
+      device_manufacturer: '海康威视', device_model: 'DS-MP7808', main_channels: '8 路',
+      has_bsd: '否', screen_size: '7 寸', hdd_capacity: '500', storage_type: '机械',
       status: '待处理', created_by: 1, created_at: ts
     },
     {
@@ -172,6 +247,10 @@ function seed() {
       enterprise: '广州顺达运输有限公司', plate_no: '粤A88866', driver_name: '刘司机',
       driver_phone: '13800138102', customer_contact: '刘经理', device_type: '定位终端',
       requirement: '定位终端离线，需上门检查并更换', location: '广州白云物流园',
+      operating_status: '正常', vehicle_type: '危运',
+      fault_types: JSON.stringify(['流量卡故障']), customer_fault_desc: '平台显示设备离线 3 天',
+      device_manufacturer: '北斗星通', device_model: 'BD-G06', main_channels: '1 路',
+      has_bsd: '否', storage_type: 'SD 卡',
       status: '待处理', created_by: 1, created_at: ts
     },
     {
@@ -179,6 +258,10 @@ function seed() {
       enterprise: '东莞宏运车队', plate_no: '粤S55678', driver_name: '赵师傅',
       driver_phone: '13800138103', customer_contact: '赵队长', device_type: '驾驶辅助设备',
       requirement: 'ADAS 设备报警频繁，需现场校准', location: '东莞寮步车场',
+      operating_status: '正常', vehicle_type: '渣土车',
+      fault_types: JSON.stringify(['盲区故障', '天线故障']), customer_fault_desc: '右侧盲区误报警频繁',
+      device_manufacturer: 'emin', device_model: 'V8-BSD', main_channels: '4 路',
+      has_bsd: '是', screen_size: '10 寸', hdd_capacity: '256', storage_type: '固态',
       status: '已接收任务', feedback: '司机反馈：设备偶发误报，周三上午在场',
       received_at: ts, sim_id: 8, created_by: 1, created_at: ts
     },
@@ -187,6 +270,10 @@ function seed() {
       enterprise: '深圳市德行物流有限公司', plate_no: '粤BD12346', driver_name: '周师傅',
       driver_phone: '13800138104', customer_contact: '周经理', device_type: '行驶记录仪',
       requirement: '新购车辆安装行驶记录仪', location: '深圳龙岗 depot',
+      operating_status: '正常', vehicle_type: '搅拌车',
+      fault_types: JSON.stringify(['硬盘故障']), customer_fault_desc: '录像回放提示硬盘异常',
+      device_manufacturer: '锐明技术', device_model: 'C6D', main_channels: '4 路',
+      hdd_capacity: '1000', storage_type: '机械',
       status: '已完成', process_note: '已完成安装并联网测试，运行正常',
       received_at: ts, completed_at: ts, sim_id: 9, created_by: 1, created_at: ts
     },
@@ -195,6 +282,9 @@ function seed() {
       enterprise: '佛山联运有限公司', plate_no: '粤E22334', driver_name: '吴司机',
       driver_phone: '13800138105', customer_contact: '吴主管', device_type: '定位终端',
       requirement: '定位不上线', location: null,
+      operating_status: '过户', vehicle_type: '普货',
+      fault_types: JSON.stringify(['显示屏故障']), customer_fault_desc: '显示屏黑屏无显示',
+      screen_size: '7 寸',
       status: '已关闭', process_note: '电话指导司机重启设备后恢复，无需上门',
       closed_at: ts, created_by: 1, created_at: ts
     }
@@ -209,13 +299,13 @@ function seed() {
   insert('workorder_logs', { workorder_id: 4, action: '完成工单', actor_id: 3, detail: '安装调试完成', created_at: ts });
   insert('workorder_logs', { workorder_id: 5, action: '不需要上门', actor_id: 3, detail: '远程指导解决', created_at: ts });
 
-  const cardTypes = ['小流量卡', '全网卡', '定向卡', '两地大流量卡', '其他'];
   for (let i = 1; i <= 10; i += 1) {
     const iccid = `898600123456789${String(i).padStart(4, '0')}`;
     const card = {
       iccid,
       imei: i <= 4 ? `86${String(10000000000000 + i)}` : null,
-      card_type: cardTypes[(i - 1) % cardTypes.length],
+      card_type: NEW_CARD_TYPES[(i - 1) % NEW_CARD_TYPES.length],
+      card_vendor: i % 2 ? '深圳市迅捷通信有限公司' : '广州恒信物联科技有限公司',
       carrier: ['移动', '联通', '电信'][i % 3],
       purchase_date: yesterday,
       batch_no: 'BATCH-2026-001',
@@ -234,8 +324,9 @@ function seed() {
   console.log('[db] 已写入演示种子数据');
 }
 
+tx(migrate);
 if (db.prepare('SELECT COUNT(*) AS c FROM users').get().c === 0) {
   tx(seed);
 }
 
-module.exports = { db, DB_DIR, tx, insert };
+module.exports = { db, DB_DIR, tx, insert, NEW_CARD_TYPES };
