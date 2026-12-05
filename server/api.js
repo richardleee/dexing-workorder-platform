@@ -8,7 +8,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { db, DB_DIR, tx, insert } = require('./db');
+const {
+  db, DB_DIR, tx, insert,
+  WORKORDER_CATEGORIES, ASSIGNEE_KINDS, CARD_SIZES, PERMISSIONS
+} = require('./db');
 const U = require('./util');
 
 const SESSION_MINUTES = 8 * 60;
@@ -20,8 +23,9 @@ const UPLOAD_DIR = path.join(DB_DIR, 'uploads');
 const STORAGE_TYPES = ['固态', '机械', 'SD 卡'];
 const BSD_OPTIONS = ['是', '否'];
 const DICT_TYPES = ['device_type', 'card_type', 'operating_status', 'vehicle_type', 'fault_type'];
+// 客户故障描述已按用户要求下线，仅保留历史列，不再写入与展示
 const TEXT_EXTRA_FIELDS = [
-  'customer_fault_desc', 'onsite_check_desc', 'used_parts',
+  'onsite_check_desc', 'used_parts',
   'device_manufacturer', 'device_model', 'main_channels', 'screen_size', 'hdd_capacity'
 ];
 const ENUM_EXTRA_FIELDS = {
@@ -39,8 +43,10 @@ const FIELD_LABELS = {
   driver_phone: '司机联系方式', customer_contact: '客户联系人', device_type: '设备类别',
   requirement: '运维需求', location: '维修地点', remark: '备注', category: '工单类别',
   assignee_id: '处理工程师', operating_status: '运营状况', vehicle_type: '车辆类型',
-  fault_types: '设备故障类型', customer_fault_desc: '客户故障描述',
+  fault_types: '设备故障类型', fault_other_remark: '其他故障备注',
   onsite_check_desc: '现场检查描述', used_parts: '使用配件',
+  assignee_kind: '派单方式', remote_note: '异地技术备注', card_size: '卡大小',
+  accepted_at: '验收时间', acceptor: '验收人',
   device_manufacturer: '设备厂家', device_model: '设备型号', main_channels: '主机路数',
   has_bsd: 'BSD 盲区', screen_size: '显示屏尺寸', hdd_capacity: '硬盘容量',
   storage_type: '存储类型'
@@ -78,6 +84,11 @@ function extraFieldSets(body, current = {}) {
     }
     const value = clean.length ? JSON.stringify(clean) : '';
     if (value !== (current.fault_types || '')) push('fault_types', value);
+    // 选择「其他」必须填写备注；未选其他时自动清空备注
+    const hasOther = clean.includes('其他');
+    const remark = hasOther ? String(body.fault_other_remark || '').trim() : '';
+    if (hasOther && !remark) bad('设备故障类型选择「其他」时必须填写其他故障备注');
+    if (remark !== (current.fault_other_remark || '')) push('fault_other_remark', remark);
   }
 
   for (const key of TEXT_EXTRA_FIELDS) {
@@ -189,11 +200,39 @@ function nextCode(orderDate) {
 function isEngineer(user) { return user.role === '安装工程师'; }
 function isStaff(user) { return user.role === '客服' || user.role === '系统管理员'; }
 
+// 角色默认权限 + 管理员分配：一旦管理员为账号显式分配过权限，则完全按分配清单生效
+// （覆盖角色默认，支持增减）；未分配过的账号使用角色默认权限。系统管理员始终拥有全部权限。
+const ROLE_DEFAULT_PERMISSIONS = {
+  '客服': [
+    'workorder.create', 'workorder.edit', 'workorder.cancel', 'workorder.accept',
+    'share', 'sim.manage', 'sim.issue', 'profile.manage', 'stats.view', 'log.view'
+  ],
+  '安装工程师': ['log.view'],
+  '系统管理员': PERMISSIONS.map((p) => p.key)
+};
+function userPermissions(user) {
+  const explicit = db.prepare('SELECT permission FROM user_permissions WHERE user_id = ?')
+    .all(user.id).map((r) => r.permission);
+  if (explicit.length) return explicit;
+  return ROLE_DEFAULT_PERMISSIONS[user.role] || [];
+}
+function can(user, permission) {
+  if (user.role === '系统管理员') return true;
+  return userPermissions(user).includes(permission);
+}
+function requirePermission(user, permission) {
+  if (!can(user, permission)) {
+    const item = PERMISSIONS.find((p) => p.key === permission);
+    forbidden(`当前账号没有「${item ? item.label : permission}」权限，请联系管理员分配`);
+  }
+}
+
 /** 工程师可见范围：指派给我的 + 未指派的公共池待处理单 */
 function canSeeWorkorder(user, wo) {
   if (isStaff(user)) return true;
   if (wo.assignee_id === user.id) return true;
-  return wo.assignee_id === null && wo.status === '待处理';
+  const publicKind = wo.assignee_kind === 'public' || !wo.assignee_kind;
+  return publicKind && wo.assignee_id === null && wo.status === '待处理';
 }
 
 /** 工单终结时，把绑定的卡置为已使用 */
@@ -240,7 +279,7 @@ function workorderWhere(user, url) {
   const q = url.searchParams;
 
   if (isEngineer(user)) {
-    clauses.push('(w.assignee_id = ? OR (w.assignee_id IS NULL AND w.status = ?))');
+    clauses.push("(w.assignee_id = ? OR (w.assignee_id IS NULL AND w.assignee_kind IN ('public', '') AND w.status = ?))");
     args.push(user.id, '待处理');
   }
 
@@ -273,11 +312,11 @@ function workorderWhere(user, url) {
     args.push(a, b, a, b);
   }
   const assigneeId = q.get('assigneeId');
-  if (assigneeId === 'public') clauses.push('w.assignee_id IS NULL');
+  if (assigneeId === 'public') clauses.push("w.assignee_id IS NULL AND w.assignee_kind = 'public'");
   else if (assigneeId) { clauses.push('w.assignee_id = ?'); args.push(Number(assigneeId)); }
   const view = q.get('view');
   if (view === 'public') {
-    clauses.push('w.assignee_id IS NULL AND w.status = ?');
+    clauses.push("w.assignee_id IS NULL AND w.assignee_kind = 'public' AND w.status = ?");
     args.push('待处理');
   }
   if (view === 'mine' && isEngineer(user)) {
@@ -288,7 +327,7 @@ function workorderWhere(user, url) {
     clauses.push('w.status = ?');
     args.push('待处理');
   }
-  if (view === 'done') clauses.push(`w.status IN ('已完成', '已关闭')`);
+  if (view === 'done') clauses.push(`w.status IN ('已完成', '已关闭', '已验收')`);
 
   return { sql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', args };
 }
@@ -320,7 +359,7 @@ function exportWorkorders(user, res, url) {
     { key: 'plate_no', label: '车牌号码' }, { key: 'driver_name', label: '司机' },
     { key: 'driver_phone', label: '司机联系方式' }, { key: 'device_type', label: '设备类别' },
     { key: 'operating_status', label: '运营状况' }, { key: 'vehicle_type', label: '车辆类型' },
-    { key: 'fault_types', label: '设备故障类型' }, { key: 'customer_fault_desc', label: '客户故障描述' },
+    { key: 'fault_types', label: '设备故障类型' }, { key: 'fault_other_remark', label: '其他故障备注' },
     { key: 'onsite_check_desc', label: '现场检查描述' }, { key: 'used_parts', label: '使用配件' },
     { key: 'device_manufacturer', label: '设备厂家' }, { key: 'device_model', label: '设备型号' },
     { key: 'main_channels', label: '主机路数' }, { key: 'has_bsd', label: '是否配备BSD盲区' },
@@ -328,29 +367,74 @@ function exportWorkorders(user, res, url) {
     { key: 'storage_type', label: '存储类型' },
     { key: 'requirement', label: '运维需求' }, { key: 'location', label: '维修地点' },
     { key: 'feedback', label: '司机反馈' }, { key: 'process_note', label: '处理说明' },
-    { key: 'assignee_name', label: '处理工程师' }, { key: 'sim_iccid', label: '关联SIM卡' },
+    { key: 'assignee_kind', label: '派单方式' }, { key: 'assignee_name', label: '处理工程师' },
+    { key: 'remote_note', label: '异地技术备注' }, { key: 'sim_iccid', label: '关联SIM卡' },
     { key: 'completed_at', label: '完成时间' }, { key: 'closed_at', label: '关闭时间' },
+    { key: 'accepted_at', label: '验收时间' }, { key: 'acceptor', label: '验收人' },
     { key: 'created_at', label: '创建时间' }
   ];
   U.sendCsv(res, `工单列表_${U.dateInCn()}.csv`, U.toCsv(headers, rows));
 }
 
+/** 工单录入时把车辆 / 设备信息沉淀到档案，下次同车牌自动带出（只覆盖非空值） */
+function upsertProfileFromWorkorder(wo) {
+  const fields = [
+    'enterprise', 'operating_status', 'vehicle_type', 'device_type',
+    'device_manufacturer', 'device_model', 'main_channels',
+    'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type'
+  ];
+  if (!wo.plate_no || !fields.some((f) => wo[f])) return;
+  const existing = db.prepare('SELECT id FROM vehicle_profiles WHERE plate_no = ?').get(wo.plate_no);
+  const ts = U.now();
+  if (existing) {
+    const filled = fields.filter((f) => wo[f]);
+    db.prepare(`UPDATE vehicle_profiles SET ${filled.map((f) => `${f} = ?`).join(', ')}, updated_at = ? WHERE id = ?`)
+      .run(...filled.map((f) => wo[f]), ts, existing.id);
+  } else {
+    const row = { plate_no: wo.plate_no, created_at: ts, updated_at: ts };
+    for (const f of fields) row[f] = wo[f] || '';
+    insert('vehicle_profiles', row);
+  }
+}
+
 function createWorkorder(user, body) {
-  requireRole(user, ['客服', '系统管理员']);
+  requirePermission(user, 'workorder.create');
   // 司机姓名与联系方式为选填（PRD 修订）：未填写时以空字符串入库，
   // 避免在已有 SQLite 库上做 NOT NULL 约束迁移，同时保持字段可被检索。
   const required = ['enterprise', 'plate_no', 'device_type', 'requirement', 'category'];
   const miss = U.missing(body, required);
   if (miss.length) bad(`请填写完整：${miss.join('、')}`);
-  if (!['新装', '维护'].includes(body.category)) bad('工单类别只能是「新装」或「维护」');
+  if (!WORKORDER_CATEGORIES.includes(body.category)) {
+    bad(`工单类别只能是：${WORKORDER_CATEGORIES.join(' / ')}`);
+  }
   const orderDate = body.order_date || U.dateInCn();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(orderDate)) bad('工单日期格式应为 YYYY-MM-DD');
 
   let assigneeId = body.assignee_id ? Number(body.assignee_id) : null;
-  if (assigneeId) {
+  let assigneeKind = 'public';
+  let remoteNote = '';
+  const target = String(body.assignee_target || '').trim();
+  if (target) {
+    if (target === 'self') assigneeKind = 'self';
+    else if (target === 'remote') {
+      assigneeKind = 'remote';
+      remoteNote = String(body.remote_note || '').trim();
+      if (!remoteNote) bad('选择「异地技术」时必须填写备注');
+    } else if (target.startsWith('engineer:')) {
+      assigneeKind = 'engineer';
+      assigneeId = Number(target.slice('engineer:'.length));
+      if (!assigneeId) bad('请选择具体的工程师');
+    } else if (target !== 'public') bad('派单方式不合法');
+  } else if (assigneeId) {
+    assigneeKind = 'engineer';
+  }
+  if (assigneeKind === 'engineer') {
     const engineer = db.prepare("SELECT * FROM users WHERE id = ? AND role = '安装工程师' AND active = 1").get(assigneeId);
     if (!engineer) bad('指定的工程师不存在或已停用');
+  } else {
+    assigneeId = null;
   }
+  const initialStatus = assigneeKind === 'self' ? '已关闭' : '待处理';
 
   const extra = extraFieldSets(body);
   return tx(() => {
@@ -360,6 +444,8 @@ function createWorkorder(user, body) {
       order_date: orderDate,
       category: body.category,
       assignee_id: assigneeId,
+      assignee_kind: assigneeKind,
+      remote_note: remoteNote,
       enterprise: String(body.enterprise).trim(),
       plate_no: String(body.plate_no).trim(),
       driver_name: body.driver_name ? String(body.driver_name).trim() : '',
@@ -369,26 +455,30 @@ function createWorkorder(user, body) {
       requirement: String(body.requirement).trim(),
       location: body.location ? String(body.location).trim() : null,
       remark: body.remark ? String(body.remark).trim() : null,
-      status: '待处理',
+      status: initialStatus,
+      closed_at: initialStatus === '已关闭' ? U.now() : null,
+      process_note: assigneeKind === 'self' ? '客户自行维护，工单直接结束' : null,
       created_by: user.id,
       created_at: U.now()
     };
     extra.sets.forEach((set, i) => { payload[set.split(' ')[0]] = extra.args[i]; });
     const result = insert('workorders', payload);
     const id = Number(result.lastInsertRowid);
-    const detail = [
-      assigneeId
-        ? `指定工程师：${db.prepare('SELECT name FROM users WHERE id = ?').get(assigneeId).name}`
-        : '未指定工程师，进入公共待处理池'
-    ];
+    const assigneeLabel = assigneeKind === 'engineer'
+      ? `指定工程师：${db.prepare('SELECT name FROM users WHERE id = ?').get(assigneeId).name}`
+      : assigneeKind === 'self' ? '客户自行维护，工单直接结束'
+        : assigneeKind === 'remote' ? `异地技术：${remoteNote}`
+          : '未指定工程师，进入公共待处理池';
+    const detail = [assigneeLabel];
     if (extra.changed.length) detail.push(`填写：${extra.changed.join('、')}`);
     woLog(id, '创建工单', user.id, detail.join('；'));
-    return { id, code };
+    upsertProfileFromWorkorder(payload);
+    return { id, code, status: initialStatus, assigneeKind };
   });
 }
 
 function patchWorkorder(user, wo, body) {
-  requireRole(user, ['客服', '系统管理员']);
+  requirePermission(user, 'workorder.edit');
   if (!['待处理', '已接收任务'].includes(wo.status)) bad('仅待处理或已接收任务的工单可修改');
   const allowed = ['enterprise', 'plate_no', 'driver_name', 'driver_phone', 'customer_contact',
     'device_type', 'requirement', 'location', 'remark', 'category', 'assignee_id'];
@@ -407,7 +497,7 @@ function patchWorkorder(user, wo, body) {
         value = Number(value);
       }
     } else if (key === 'category') {
-      if (!['新装', '维护'].includes(value)) bad('工单类别不合法');
+      if (!WORKORDER_CATEGORIES.includes(value)) bad('工单类别不合法');
     } else if (key === 'driver_name' || key === 'driver_phone') {
       // 选填字段清空时写空串（列保持 NOT NULL），不可写 NULL
       value = value === null || value === undefined ? '' : String(value).trim();
@@ -418,6 +508,28 @@ function patchWorkorder(user, wo, body) {
     args.push(value);
     changed.push(FIELD_LABELS[key] || key);
   }
+  if ('assignee_target' in body) {
+    if (wo.status !== '待处理') bad('工单已被接收，不可再变更派单方式');
+    const target = String(body.assignee_target || '');
+    let kind = 'public';
+    let aid = null;
+    let note = '';
+    if (target === 'self') kind = 'self';
+    else if (target === 'remote') {
+      kind = 'remote';
+      note = String(body.remote_note || '').trim();
+      if (!note) bad('选择「异地技术」时必须填写备注');
+    } else if (target.startsWith('engineer:')) {
+      kind = 'engineer';
+      aid = Number(target.slice('engineer:'.length));
+      const engineer = db.prepare("SELECT id FROM users WHERE id = ? AND role = '安装工程师' AND active = 1").get(aid);
+      if (!engineer) bad('指定的工程师不存在或已停用');
+    } else if (target && target !== 'public') bad('派单方式不合法');
+    sets.push('assignee_kind = ?', 'assignee_id = ?', 'remote_note = ?');
+    args.push(kind, aid, note);
+    changed.push('派单方式');
+    if (note) changed.push('异地技术备注');
+  }
   const extra = extraFieldSets(body, wo);
   sets.push(...extra.sets);
   args.push(...extra.args);
@@ -425,6 +537,9 @@ function patchWorkorder(user, wo, body) {
   if (!sets.length) bad('没有需要更新的字段');
   return tx(() => {
     db.prepare(`UPDATE workorders SET ${sets.join(', ')} WHERE id = ?`).run(...args, wo.id);
+    const merged = { ...wo };
+    sets.forEach((s, i) => { merged[s.split(' ')[0]] = args[i]; });
+    upsertProfileFromWorkorder(merged);
     woLog(wo.id, '修改工单', user.id, `更新字段：${changed.join('、')}`);
     return { id: wo.id, changed };
   });
@@ -435,9 +550,12 @@ function claimWorkorder(user, wo) {
   if (!isEngineer(user)) forbidden('仅安装工程师可领取工单');
   if (wo.status !== '待处理') throw new ApiError(409, `工单当前状态为「${wo.status}」，不可领取`);
   if (wo.assignee_id !== null) throw new ApiError(409, '该工单已被其他工程师领取，请刷新列表');
+  if (wo.assignee_kind && wo.assignee_kind !== 'public') {
+    throw new ApiError(409, '该工单为自行维护或异地技术派单，不属于公共池');
+  }
   return tx(() => {
     const r = db.prepare(`
-      UPDATE workorders SET assignee_id = ?, received_at = NULL
+      UPDATE workorders SET assignee_id = ?, assignee_kind = 'engineer', received_at = NULL
       WHERE id = ? AND assignee_id IS NULL AND status = '待处理'
     `).run(user.id, wo.id);
     if (Number(r.changes) !== 1) {
@@ -457,11 +575,60 @@ function receiveWorkorder(user, wo, body) {
   assertMine(user, wo);
   if (wo.status !== '待处理') bad(`仅「待处理」工单可接收，当前为「${wo.status}」`);
   if (U.missing(body, ['feedback']).length) bad('请填写与司机沟通后的反馈');
+  // 现场检查描述与本次维护使用配件为技术接收时的必填项；常规维护不强制 SIM 卡
+  if (U.missing(body, ['onsite_check_desc', 'used_parts']).length) {
+    bad('接收工单时必须填写「运维人员现场检查描述」和「本次维护使用配件」');
+  }
+  // 技术现场检修后可更改设备故障类型（选填，客服已选时也可覆盖）
+  const extraInput = {};
+  if (body.fault_types !== undefined) extraInput.fault_types = body.fault_types;
+  if (body.fault_other_remark !== undefined) extraInput.fault_other_remark = body.fault_other_remark;
+  const extra = extraFieldSets(extraInput, wo);
   return tx(() => {
-    db.prepare(`UPDATE workorders SET status = '已接收任务', feedback = ?, received_at = ? WHERE id = ? AND status = '待处理'`)
-      .run(String(body.feedback).trim(), U.now(), wo.id);
-    woLog(wo.id, '接收工单', user.id, '确认需要上门，状态：已接收任务');
+    const sets = [
+      "status = '已接收任务'", 'feedback = ?',
+      'onsite_check_desc = ?', 'used_parts = ?', 'received_at = ?'
+    ];
+    const args = [
+      String(body.feedback).trim(), String(body.onsite_check_desc).trim(),
+      String(body.used_parts).trim(), U.now()
+    ];
+    sets.push(...extra.sets);
+    args.push(...extra.args);
+    db.prepare(`UPDATE workorders SET ${sets.join(', ')} WHERE id = ? AND status = '待处理'`)
+      .run(...args, wo.id);
+    woLog(wo.id, '接收工单', user.id,
+      `确认需要上门；现场检查与使用配件已填写${extra.changed.length ? `；更改：${extra.changed.join('、')}` : ''}（常规维护不强制 SIM 卡）`);
     return { id: wo.id, status: '已接收任务' };
+  });
+}
+
+/** 验收完成：客服最终验收，支持单条与批量；仅已完成 / 已关闭可验收 */
+function acceptWorkorders(user, body) {
+  requirePermission(user, 'workorder.accept');
+  const ids = Array.isArray(body.ids) && body.ids.length
+    ? body.ids.map(Number)
+    : (body.id ? [Number(body.id)] : []);
+  if (!ids.length) bad('请选择要验收的工单');
+  const acceptedAt = String(body.accepted_at || '').trim();
+  const acceptor = String(body.acceptor || '').trim();
+  if (!acceptedAt || !acceptor) bad('验收时间和验收人为必填项');
+  let accepted = 0;
+  const skipped = [];
+  return tx(() => {
+    for (const id of ids) {
+      const wo = db.prepare('SELECT * FROM workorders WHERE id = ?').get(id);
+      if (!wo) { skipped.push({ id, reason: '工单不存在' }); continue; }
+      if (!['已完成', '已关闭'].includes(wo.status)) {
+        skipped.push({ id, code: wo.code, reason: `状态为「${wo.status}」，不可验收` });
+        continue;
+      }
+      db.prepare("UPDATE workorders SET status = '已验收', accepted_at = ?, acceptor = ? WHERE id = ?")
+        .run(acceptedAt, acceptor, wo.id);
+      woLog(wo.id, '验收完成', user.id, `验收时间：${acceptedAt}；验收人：${acceptor}`);
+      accepted += 1;
+    }
+    return { accepted, skipped, total: ids.length };
   });
 }
 
@@ -574,37 +741,36 @@ function listWorkorderLogs(user, url) {
 
 /** 生成派单文案；未配置 WECOM_WEBHOOK 时只生成文案，由使用人复制到技术运维群 */
 function buildShareText(wo) {
-  const lines = ['【德行工单 · 外地技术运维派单】'];
-  const add = (label, value) => {
-    if (value) lines.push(`${label}：${value}`);
-  };
-  add('工单编号', wo.code);
-  add('类别 / 状态', `${wo.category} / ${wo.status}`);
-  add('企业', wo.enterprise);
-  add('车牌', wo.plate_no);
-  add('运营状况 / 车辆类型', `${wo.operating_status || '正常'} / ${wo.vehicle_type || '普货'}`);
-  const device = [
-    wo.device_type, wo.device_manufacturer && `厂家 ${wo.device_manufacturer}`,
-    wo.device_model && `型号 ${wo.device_model}`, wo.main_channels && `主机 ${wo.main_channels}`,
-    wo.has_bsd && `BSD 盲区 ${wo.has_bsd}`, wo.screen_size && `屏 ${wo.screen_size}`,
-    wo.hdd_capacity && `硬盘 ${wo.hdd_capacity}G`, wo.storage_type && wo.storage_type
-  ].filter(Boolean).join(' · ');
-  add('设备配置', device);
   const faults = parseFaultTypes(wo.fault_types);
-  add('设备故障类型', faults.join('、'));
-  add('客户故障描述', wo.customer_fault_desc);
-  add('运维人员现场检查描述', wo.onsite_check_desc);
-  add('本次维护使用配件', wo.used_parts);
-  add('运维需求', wo.requirement);
-  add('维修地点', wo.location);
-  add('客户联系人', wo.customer_contact);
-  add('司机 / 联系方式', [wo.driver_name, wo.driver_phone].filter(Boolean).join(' / '));
-  lines.push('请技术运维同事跟进处理，完成后在平台回填结果。');
-  return lines.join('\n');
+  if (wo.fault_other_remark) faults.push(`其他：${wo.fault_other_remark}`);
+  const assigneeName = wo.assignee_kind === 'self' ? '客户自行维护'
+    : wo.assignee_kind === 'remote' ? `异地技术（${wo.remote_note || '未填写备注'}）`
+      : wo.assignee_id
+        ? ((db.prepare('SELECT name FROM users WHERE id = ?').get(wo.assignee_id) || {}).name || '—')
+        : '公共待处理池';
+  const contact = `${wo.customer_contact || wo.driver_name || '—'} / ${wo.driver_phone || '—'}`;
+  const faultDesc = wo.onsite_check_desc || wo.feedback || wo.process_note || '';
+  return [
+    '【德行工单】',
+    `指定工程师:${assigneeName}`,
+    `工单编号：${wo.code}`,
+    `类别：${wo.category}`,
+    `企业：${wo.enterprise}`,
+    `车牌：${wo.plate_no}`,
+    `车辆类型：${wo.vehicle_type || '—'}`,
+    `设备厂家：${wo.device_manufacturer || '—'}`,
+    `设备型号：${wo.device_model || '—'}`,
+    `主机路数：${wo.main_channels || '—'}`,
+    `设备故障类型：${faults.length ? faults.join('、') : '—'}`,
+    `故障描述：${faultDesc || '—'}`,
+    `维修地点：${wo.location || '—'}`,
+    `联系方式：${contact}`,
+    '请技术运维同事跟进处理，完成后在平台回填结果！'
+  ].join('\n');
 }
 
 async function shareWorkorder(user, wo) {
-  requireRole(user, ['客服', '系统管理员']);
+  requirePermission(user, 'share');
   const text = buildShareText(wo);
   const webhook = process.env.WECOM_WEBHOOK || '';
   let delivered = false;
@@ -687,6 +853,122 @@ function releaseSimFromWorkorder(user, wo) {
 
 /** ---------------- SIM 卡 ---------------- */
 
+/* ---------------- 车辆设备档案 ---------------- */
+const PROFILE_FIELDS = [
+  'enterprise', 'operating_status', 'vehicle_type', 'device_type',
+  'device_manufacturer', 'device_model', 'main_channels',
+  'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type'
+];
+
+function listVehicleProfiles(url) {
+  const q = url.searchParams;
+  const clauses = [];
+  const args = [];
+  const keyword = (q.get('keyword') || '').trim();
+  if (keyword) {
+    clauses.push('(plate_no LIKE ? OR enterprise LIKE ? OR device_type LIKE ? OR device_model LIKE ?)');
+    const like = `%${keyword}%`;
+    args.push(like, like, like, like);
+  }
+  const plateNo = (q.get('plateNo') || '').trim();
+  if (plateNo) { clauses.push('plate_no LIKE ?'); args.push(`%${plateNo}%`); }
+  const sql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = db.prepare(`SELECT * FROM vehicle_profiles ${sql} ORDER BY id DESC`).all(...args);
+  const { page, pageSize } = U.pageParams(url);
+  return U.paginate(rows, page, pageSize);
+}
+
+function lookupProfile(plateNo) {
+  return db.prepare('SELECT * FROM vehicle_profiles WHERE plate_no = ?')
+    .get(String(plateNo || '').trim()) || null;
+}
+
+function saveProfile(user, id, body) {
+  requirePermission(user, 'profile.manage');
+  const plateNo = String(body.plate_no || '').trim();
+  if (!plateNo) bad('车牌号码为必填项');
+  const dup = db.prepare('SELECT id FROM vehicle_profiles WHERE plate_no = ? AND id <> ?')
+    .get(plateNo, id || 0);
+  if (dup) bad('该车牌的档案已存在');
+  const ts = U.now();
+  if (id) {
+    const existing = db.prepare('SELECT * FROM vehicle_profiles WHERE id = ?').get(id);
+    if (!existing) notFound('档案不存在');
+    const sets = ['plate_no = ?', 'updated_at = ?'];
+    const args = [plateNo, ts];
+    for (const f of PROFILE_FIELDS) {
+      sets.push(`${f} = ?`);
+      args.push(body[f] === undefined || body[f] === null ? (existing[f] || '') : String(body[f]).trim());
+    }
+    db.prepare(`UPDATE vehicle_profiles SET ${sets.join(', ')} WHERE id = ?`).run(...args, id);
+    return { id };
+  }
+  const row = { plate_no: plateNo, created_at: ts, updated_at: ts };
+  for (const f of PROFILE_FIELDS) row[f] = body[f] ? String(body[f]).trim() : '';
+  return { id: Number(insert('vehicle_profiles', row).lastInsertRowid) };
+}
+
+function deleteProfile(user, id) {
+  requirePermission(user, 'profile.manage');
+  const r = db.prepare('DELETE FROM vehicle_profiles WHERE id = ?').run(id);
+  if (!Number(r.changes)) notFound('档案不存在');
+  return { id, deleted: true };
+}
+
+function importProfiles(user, body) {
+  requirePermission(user, 'profile.manage');
+  const lines = String(body.text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) bad('请粘贴要导入的档案数据');
+  let imported = 0;
+  let updated = 0;
+  return tx(() => {
+    for (const line of lines) {
+      const cols = line.split(/[,\t，]/).map((c) => c.trim());
+      if (!cols[0]) continue;
+      const row = { plate_no: cols[0] };
+      PROFILE_FIELDS.forEach((f, i) => { row[f] = cols[i + 1] || ''; });
+      const existing = db.prepare('SELECT id FROM vehicle_profiles WHERE plate_no = ?').get(row.plate_no);
+      if (existing) { saveProfile(user, existing.id, row); updated += 1; }
+      else { saveProfile(user, null, row); imported += 1; }
+    }
+    return { imported, updated, total: imported + updated };
+  });
+}
+
+/* ---------------- 账号权限 ---------------- */
+function listPermissionCatalog(user) {
+  requireRole(user, ['系统管理员']);
+  const rows = db.prepare('SELECT id, name, role FROM users ORDER BY id').all();
+  return {
+    catalog: PERMISSIONS,
+    users: rows.map((u) => ({ ...u, permissions: userPermissions(u) }))
+  };
+}
+
+function getUserPermissions(user, id) {
+  requireRole(user, ['系统管理员']);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) notFound('用户不存在');
+  return { id, role: target.role, permissions: userPermissions(target) };
+}
+
+function setUserPermissions(user, id, body) {
+  requireRole(user, ['系统管理员']);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) notFound('用户不存在');
+  if (target.role === '系统管理员') bad('系统管理员默认拥有全部权限，无需单独分配');
+  const list = Array.isArray(body.permissions) ? body.permissions : [];
+  const valid = PERMISSIONS.map((p) => p.key);
+  for (const p of list) if (!valid.includes(p)) bad(`未知权限：${p}`);
+  return tx(() => {
+    db.prepare('DELETE FROM user_permissions WHERE user_id = ?').run(id);
+    for (const p of list) {
+      db.prepare('INSERT INTO user_permissions (user_id, permission) VALUES (?, ?)').run(id, p);
+    }
+    return { id, permissions: list };
+  });
+}
+
 function listSimCards(user, url, withPaging = true) {
   const q = url.searchParams;
   const clauses = [];
@@ -729,8 +1011,8 @@ function exportSimCards(user, res, url) {
   const rows = listSimCards(user, url, false);
   const headers = [
     { key: 'iccid', label: 'ICCID' }, { key: 'imei', label: '关联设备IMEI' },
-    { key: 'card_type', label: '卡类别' }, { key: 'card_vendor', label: '卡商全称' },
-    { key: 'carrier', label: '运营商' },
+    { key: 'card_type', label: '卡类别' }, { key: 'card_size', label: '卡大小' },
+    { key: 'card_vendor', label: '卡商全称' }, { key: 'carrier', label: '运营商' },
     { key: 'workorder_enterprise', label: '企业名称' }, { key: 'workorder_plate', label: '车牌' },
     { key: 'workorder_vehicle_type', label: '车辆类型' }, { key: 'workorder_device_type', label: '设备类型' },
     { key: 'status', label: '状态' }, { key: 'purchase_date', label: '采购日期' },
@@ -754,6 +1036,11 @@ function normalizeCard(raw, index) {
     imei: raw.imei ? String(raw.imei).trim() : null,
     card_type: cardType,
     card_vendor: raw.card_vendor || raw.cardVendor ? String(raw.card_vendor || raw.cardVendor).trim() : '',
+    card_size: (() => {
+      const size = String(raw.card_size || raw.cardSize || '').trim();
+      if (size && !CARD_SIZES.includes(size)) bad(`卡大小只能是：${CARD_SIZES.join(' / ')}`);
+      return size;
+    })(),
     carrier: raw.carrier ? String(raw.carrier).trim() : null,
     purchase_date: purchaseDate,
     batch_no: raw.batch_no ? String(raw.batch_no).trim() : null,
@@ -1058,7 +1345,15 @@ function getMeta(user) {
     pendingReturn: db.prepare('SELECT COUNT(*) AS c FROM sim_cards WHERE pending_return = 1').get().c,
     simInStock: db.prepare("SELECT COUNT(*) AS c FROM sim_cards WHERE status = '在库'").get().c
   };
-  return { user: publicUser(user), dicts, engineers, overview, mySims: isEngineer(user) ? myAvailableSims(user) : [] };
+  return {
+    user: publicUser(user), dicts, engineers, overview,
+    categories: WORKORDER_CATEGORIES,
+    assigneeKinds: ASSIGNEE_KINDS,
+    cardSizes: CARD_SIZES,
+    permissions: PERMISSIONS,
+    myPermissions: userPermissions(user),
+    mySims: isEngineer(user) ? myAvailableSims(user) : []
+  };
 }
 
 function addDict(user, body) {
@@ -1228,7 +1523,17 @@ async function handleApi(req, res, url) {
       if (dictId && method === 'DELETE') return U.ok(res, deleteDict(user, dictId));
     }
 
+    if (group === 'permissions' && method === 'GET' && !parts[1]) {
+      return U.ok(res, listPermissionCatalog(user));
+    }
+
     if (group === 'users') {
+      if (parts[2] === 'permissions' && parts[1]) {
+        if (method === 'GET') return U.ok(res, getUserPermissions(user, Number(parts[1])));
+        if (method === 'PATCH' || method === 'PUT') {
+          return U.ok(res, setUserPermissions(user, Number(parts[1]), await U.readBody(req)));
+        }
+      }
       if (method === 'GET' && !parts[1]) return U.ok(res, listUsers(user));
       if (method === 'POST' && !parts[1]) return U.ok(res, createUser(user, await U.readBody(req)));
       if (method === 'POST' && parts[2] === 'toggle') return U.ok(res, toggleUser(user, Number(parts[1]), await U.readBody(req)));
@@ -1236,6 +1541,24 @@ async function handleApi(req, res, url) {
         const currentToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
         return U.ok(res, updateUser(user, Number(parts[1]), await U.readBody(req), currentToken));
       }
+    }
+
+    if (group === 'workorders' && parts[1] === 'accept' && method === 'POST') {
+      return U.ok(res, acceptWorkorders(user, await U.readBody(req)));
+    }
+
+    if (group === 'vehicle-profiles') {
+      if (method === 'GET' && parts[1] === 'lookup') {
+        return U.ok(res, lookupProfile(url.searchParams.get('plateNo')));
+      }
+      if (method === 'GET' && !parts[1]) return U.ok(res, listVehicleProfiles(url));
+      if (method === 'POST' && parts[1] === 'import') {
+        return U.ok(res, importProfiles(user, await U.readBody(req)));
+      }
+      if (method === 'POST' && !parts[1]) return U.ok(res, saveProfile(user, null, await U.readBody(req)));
+      const pid = Number(parts[1]);
+      if (pid && method === 'PATCH') return U.ok(res, saveProfile(user, pid, await U.readBody(req)));
+      if (pid && method === 'DELETE') return U.ok(res, deleteProfile(user, pid));
     }
 
     if (group === 'workorders') {

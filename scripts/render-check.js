@@ -28,6 +28,8 @@ const meta = {
   },
   engineers: [{ id: 2, name: '李工', phone: '13800138002' }, { id: 3, name: '王工', phone: '13800138003' }],
   overview: { myPending: 1, myProcessing: 2, publicPool: 3, totalPending: 4, pendingReturn: 1, simInStock: 5 },
+  categories: ['新装', '维护', '拆机', '移机'],
+  cardSizes: ['大卡', '中卡', '小卡'],
   mySims: []
 };
 const stats = {
@@ -45,6 +47,7 @@ const state = {
   filters: {
     wo: { tab: '', keyword: '', customer: '', category: '', status: '', doneFrom: '', doneTo: '', assigneeId: '', page: 1, pageSize: 20 },
     sim: { tab: '', keyword: '', enterprise: '', plateNo: '', cardType: '', holderId: '', page: 1, pageSize: 20 },
+    profile: { keyword: '', plateNo: '', page: 1, pageSize: 25 },
     logs: { code: '', action: '', actor: '', dateFrom: '', dateTo: '', page: 1, pageSize: 25 }
   }
 };
@@ -134,9 +137,80 @@ const cases = [
   }],
   ['workorderDetail（新增字段与照片删除）', () => {
     const html = V.workorderDetail(wo, meta);
-    if (!html.includes('车辆与故障信息') || !html.includes('设备配置') || !html.includes('delete-photo')) {
+    if (!html.includes('故障与运维信息') || !html.includes('delete-photo')) {
       throw new Error('新增区块或照片删除按钮缺失');
     }
+    // 字段重排：运营状况 / 车辆类型在车牌后，设备配置字段在设备类别后
+    const plateIdx = html.indexOf('车牌号码');
+    const opIdx = html.indexOf('运营状况');
+    const devIdx = html.indexOf('设备类别');
+    const mfrIdx = html.indexOf('设备厂家');
+    if (!(plateIdx < opIdx && opIdx < devIdx && devIdx < mfrIdx)) {
+      throw new Error('详情页字段顺序不符合要求');
+    }
+    if (html.includes('客户故障描述')) throw new Error('客户故障描述字段未删除');
+    return html;
+  }],
+  ['workorderDetail（验收信息展示）', () => {
+    const html = V.workorderDetail({ ...wo, status: '已验收', accepted_at: ts, acceptor: '张敏' }, meta);
+    if (!html.includes('已验收')) throw new Error('验收状态缺失');
+    return html;
+  }],
+  ['vehicleProfiles（档案页）', () => {
+    const profileData = { list: [{
+      id: 1, plate_no: '粤BD12345', enterprise: '测试企业', operating_status: '正常',
+      vehicle_type: '客运', device_type: '定位终端', device_manufacturer: '海康威视',
+      device_model: 'DS-MP7808', main_channels: '8 路', has_bsd: '否',
+      screen_size: '7 寸', hdd_capacity: '500', storage_type: '机械', updated_at: ts
+    }], total: 1, page: 1, pageSize: 25 };
+    const html = V.vehicleProfiles(state, profileData, adminMeta);
+    for (const s of ['车牌号码', '批量导入', '新增档案', '编辑']) {
+      if (!html.includes(s)) throw new Error(`档案页缺失：${s}`);
+    }
+    return html;
+  }],
+  ['permissionPanel（权限配置页）', () => {
+    const catalog = {
+      catalog: [{ key: 'workorder.create', label: '录入工单' }, { key: 'sim.manage', label: 'SIM 卡采购与管理' }],
+      users: [{ id: 1, name: '张敏', phone: '13800138001', role: '客服', permissions: ['workorder.create'] }]
+    };
+    const html = V.permissionPanel(catalog, adminMeta);
+    for (const s of ['权限项清单', '账号权限分配', '分配权限']) {
+      if (!html.includes(s)) throw new Error(`权限页缺失：${s}`);
+    }
+    return html;
+  }],
+  ['modal:acceptWo（验收弹窗）', () => {
+    const html = V.modals.acceptWo({ ids: [1, 2], defaultTime: ts.slice(0, 16), defaultAcceptor: '张敏' });
+    if (!html.includes('name="accepted_at"') || !html.includes('name="acceptor"')) {
+      throw new Error('验收字段缺失');
+    }
+    return html;
+  }],
+  ['modal:profileEdit（档案编辑弹窗）', () => {
+    const html = V.modals.profileEdit(null, meta);
+    if (!html.includes('name="plate_no"') || !html.includes('name="device_model"')) {
+      throw new Error('档案字段缺失');
+    }
+    return html;
+  }],
+  ['modal:profileImport（档案导入弹窗）', () => V.modals.profileImport()],
+  ['modal:permEdit（权限分配弹窗）', () => {
+    const html = V.modals.permEdit(
+      { id: 1, name: '张敏', role: '客服', permissions: ['workorder.create'] },
+      { catalog: [{ key: 'workorder.create', label: '录入工单' }, { key: 'share', label: '分享到技术运维群' }] }
+    );
+    if (!html.includes('value="workorder.create"') || !html.includes('checked')) {
+      throw new Error('权限勾选缺失');
+    }
+    return html;
+  }],
+  ['modal:editWo（派单方式与异地备注）', () => {
+    const html = V.modals.editWo(wo, meta);
+    if (!html.includes('name="assignee_target"') || !html.includes('name="remote_note"') || !html.includes('name="fault_other_remark"')) {
+      throw new Error('编辑弹窗缺少派单方式相关字段');
+    }
+    if (html.includes('name="assignee_id"')) throw new Error('编辑弹窗仍保留旧的 assignee_id 字段');
     return html;
   }],
   ['simcards（企业 / 车牌 / 车辆 / 设备列）', () => {
@@ -156,6 +230,7 @@ const cases = [
   ['modal:simCreate（卡商全称）', () => {
     const html = V.modals.simCreate(meta);
     if (!html.includes('name="card_vendor"')) throw new Error('卡商全称字段缺失');
+    if (!html.includes('name="card_size"')) throw new Error('卡大小字段缺失');
     return html;
   }],
   ['modal:shareWo', () => V.modals.shareWo({

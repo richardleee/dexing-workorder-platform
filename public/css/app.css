@@ -457,3 +457,18 @@ table.data.table-compact .cell-sub { font-size: 11.5px; margin-top: 1px; }
   .form-section-title { grid-column: 1 / -1; }
   .check-grid { gap: 8px 14px; }
 }
+
+/* ---------- 车辆设备档案 / 权限配置 ---------- */
+.perm-catalog { display: flex; flex-direction: column; gap: 12px; }
+.perm-group { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px 12px; background: #fff; }
+.perm-group-title { font-size: 12.5px; font-weight: 650; color: var(--brand-dark); margin-bottom: 8px; }
+.perm-group-items { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.perm-item, .perm-mini {
+  display: inline-flex; align-items: center;
+  font-size: 12px; padding: 3px 9px; border-radius: 999px;
+  background: var(--brand-weak, #eef3fb); color: var(--brand-dark); border: 1px solid #d8e2f3;
+}
+.perm-mini { background: #f5f7fa; color: var(--ink-2); }
+@media (max-width: 860px) {
+  .perm-group-items { gap: 6px 10px; }
+}

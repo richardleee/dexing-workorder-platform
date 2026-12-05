@@ -107,30 +107,65 @@ async function waitFor(fn, timeout = 15000) {
     await goto('workorders');
     const woHead = await evaluate("document.querySelector('table.data thead')?.innerText || ''");
     check('工单列表显示运营状况 / 车辆类型列', woHead.includes('运营 / 车辆'), woHead);
+    const woToolbar = await evaluate("document.querySelector('.page-head .btn-row')?.innerText || ''");
+    check('工单列表显示批量验收按钮', woToolbar.includes('验收完成'), woToolbar);
 
     await goto('workorders/new');
     const formInfo = await evaluate(`(() => {
       const boxes = document.querySelectorAll('[name="fault_types"]');
+      const target = document.querySelector('[name="assignee_target"]');
       return {
         boxes: boxes.length,
         section: document.body.innerText.includes('车辆信息') && document.body.innerText.includes('设备信息'),
-        vendor: !!document.querySelector('[name="operating_status"]')
+        vendor: !!document.querySelector('[name="operating_status"]'),
+        assigneeOptions: target ? target.options.length : 0,
+        hasSelf: target ? Array.from(target.options).some((o) => o.text.includes('客户自行维护')) : false,
+        hasRemote: target ? Array.from(target.options).some((o) => o.text.includes('异地技术')) : false,
+        category: Array.from(document.querySelectorAll('[name="category"] option')).map((o) => o.value)
       };
     })()`);
     check('录入页含车辆 / 设备分组', formInfo.section && formInfo.vendor, JSON.stringify(formInfo));
-    check('设备故障类型为 8 个可选项', formInfo.boxes === 8, JSON.stringify(formInfo));
+    check('设备故障类型为 9 个可选项（含其他）', formInfo.boxes === 9, JSON.stringify(formInfo));
+    check('派单方式含客户自行维护 / 异地技术',
+      formInfo.hasSelf && formInfo.hasRemote, JSON.stringify(formInfo));
+    check('工单类别含拆机 / 移机',
+      ['新装', '维护', '拆机', '移机'].every((c) => formInfo.category.includes(c)), JSON.stringify(formInfo.category));
 
     await goto('workorders/3');
     const detail = await evaluate("document.querySelector('#page-container')?.innerText || ''");
-    check('工单详情显示车辆故障与设备配置分区',
-      detail.includes('车辆与故障信息') && detail.includes('设备配置'));
+    check('工单详情显示故障与运维信息分区', detail.includes('故障与运维信息'));
     check('工单详情显示分享到技术运维群按钮', detail.includes('分享到技术运维群'));
+
+    await goto('profiles');
+    const profileText = await evaluate("document.querySelector('#page-container')?.innerText || ''");
+    const profileRows = await evaluate("document.querySelectorAll('#page-container table.data tbody tr').length");
+    check('车辆设备档案页可正常渲染',
+      profileText.includes('车辆设备档案') && profileText.includes('批量导入'), `rows=${profileRows}`);
+
+    await goto('permissions');
+    const permText = await evaluate("document.querySelector('#page-container')?.innerText || ''");
+    check('权限配置页显示权限清单与分配入口',
+      permText.includes('权限项清单') && permText.includes('账号权限分配') && permText.includes('分配权限'),
+      permText.slice(0, 140));
 
     await goto('simcards');
     const simHead = await evaluate("document.querySelector('table.data thead')?.innerText || ''");
     check('SIM 台账显示卡商与新关联列',
       simHead.includes('卡商全称') && simHead.includes('企业名称 / 车牌')
       && simHead.includes('车辆类型 / 设备类型'), simHead);
+    const cardSizeInfo = await evaluate(`(async () => {
+      const btn = document.querySelector('[data-action="sim-create"]');
+      if (!btn) return { hasCreateBtn: false };
+      btn.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const size = document.querySelector('#modal-root [name="card_size"]');
+      const sizes = size ? Array.from(size.options).map((o) => o.value) : [];
+      document.querySelector('[data-action="modal-close"]')?.click();
+      return { hasCreateBtn: true, sizes };
+    })()`);
+    check('SIM 入库弹窗含卡大小（大卡 / 中卡 / 小卡）',
+      cardSizeInfo.hasCreateBtn && ['大卡', '中卡', '小卡'].every((s) => cardSizeInfo.sizes.includes(s)),
+      JSON.stringify(cardSizeInfo));
 
     await goto('logs');
     const logsText = await evaluate("document.querySelector('#page-container')?.innerText || ''");

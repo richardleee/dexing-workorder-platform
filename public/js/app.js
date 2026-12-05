@@ -12,9 +12,11 @@
     { route: 'dashboard', label: '工作台', icon: '▦', roles: ['客服', '安装工程师', '系统管理员'] },
     { route: 'workorders', label: '工单管理', icon: '▤', roles: ['客服', '安装工程师', '系统管理员'] },
     { route: 'simcards', label: 'SIM 卡管理', icon: '▣', roles: ['客服', '安装工程师', '系统管理员'] },
+    { route: 'profiles', label: '车辆设备档案', icon: '▣', roles: ['客服', '系统管理员'] },
     { route: 'stats', label: '统计报表', icon: '◫', roles: ['客服', '系统管理员'] },
     { route: 'logs', label: '操作日志', icon: '◷', roles: ['客服', '安装工程师', '系统管理员'] },
-    { route: 'users', label: '人员与字典', icon: '⚙', roles: ['系统管理员'] }
+    { route: 'users', label: '人员与字典', icon: '⚙', roles: ['系统管理员'] },
+    { route: 'permissions', label: '权限配置', icon: '♙', roles: ['系统管理员'] }
   ];
 
   const state = {
@@ -23,6 +25,7 @@
     filters: {
       wo: { tab: '', keyword: '', customer: '', category: '', status: '', doneFrom: '', doneTo: '', assigneeId: '', page: 1, pageSize: 25 },
       sim: { tab: '', keyword: '', enterprise: '', plateNo: '', cardType: '', holderId: '', page: 1, pageSize: 20 },
+      profile: { keyword: '', plateNo: '', page: 1, pageSize: 25 },
       logs: { code: '', action: '', actor: '', dateFrom: '', dateTo: '', page: 1, pageSize: 25 }
     },
     selectedSims: new Set(),
@@ -131,6 +134,11 @@
     };
   }
 
+  function buildProfileParams() {
+    const f = state.filters.profile;
+    return { page: f.page, pageSize: f.pageSize, keyword: f.keyword, plateNo: f.plateNo };
+  }
+
   async function render() {
     if (!state.meta) return;
     const r = parseHash();
@@ -160,6 +168,11 @@
           pageEl().innerHTML = Views.simcards(state, data, state.meta);
           break;
         }
+        case 'profiles': {
+          const data = await Api.get('vehicle-profiles', buildProfileParams());
+          state.profileList = data.list;
+          pageEl().innerHTML = Views.vehicleProfiles(state, data, state.meta); break;
+        }
         case 'stats': pageEl().innerHTML = Views.stats(await Api.stats()); break;
         case 'logs': {
           const data = await Api.get('workorder-logs', buildLogParams());
@@ -169,6 +182,11 @@
           const [userList, dictList] = await Promise.all([Api.get('users'), Api.get('dicts')]);
           state.userList = userList;
           pageEl().innerHTML = Views.users(userList, dictList, state.meta); break;
+        }
+        case 'permissions': {
+          const catalog = await Api.get('permissions');
+          state.permCatalog = catalog;
+          pageEl().innerHTML = Views.permissionPanel(catalog, state.meta); break;
         }
         default: {
           const [m, s] = await Promise.all([Promise.resolve(state.meta), Api.stats()]);
@@ -206,6 +224,20 @@
   }
 
   function selectedIds() { return Array.from(state.selectedSims); }
+
+  function openAcceptModal(ids) {
+    const now = new Date(Date.now() + 8 * 3600000);
+    const defaultTime = now.toISOString().slice(0, 16);
+    state.acceptIds = ids;
+    UI.modal({
+      title: '验收完成登记',
+      body: Views.modals.acceptWo({
+        ids,
+        defaultTime,
+        defaultAcceptor: state.meta.user.name || ''
+      })
+    });
+  }
 
   function compressImage(file) {
     return new Promise((resolve, reject) => {
@@ -281,7 +313,7 @@
       if (a === 'new-wo') { navigate('workorders/new'); return; }
       if (a === 'zoom-photo') { UI.modal({ title: '现场照片', body: Views.modals.photoZoom(el.dataset.src), wide: true }); return; }
       if (a === 'page') {
-        const key = state.route === 'simcards' ? 'sim' : 'wo';
+        const key = state.route === 'simcards' ? 'sim' : state.route === 'profiles' ? 'profile' : 'wo';
         state.filters[key].page = Math.max(1, Number(el.dataset.page));
         render(); return;
       }
@@ -370,6 +402,25 @@
         if (t.checked) state.selectedSims.add(id); else state.selectedSims.delete(id);
         const counter = $('#sim-selected-count');
         if (counter) counter.textContent = selectedIds().length;
+      }
+      // 车牌失焦 / 值变化时自动带出车辆设备档案
+      if (t.matches('[data-action="profile-lookup"]') && t.name === 'plate_no') {
+        const plate = t.value.trim();
+        if (!plate) return;
+        try {
+          const p = await Api.get(`vehicle-profiles/lookup${Api.qs({ plateNo: plate })}`);
+          if (!p) { UI.toast('档案中没有该车牌，可手动填写，保存后自动沉淀为档案', 'info'); return; }
+          const form = t.closest('form');
+          if (!form) return;
+          ['enterprise', 'operating_status', 'vehicle_type', 'device_type',
+            'device_manufacturer', 'device_model', 'main_channels',
+            'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type'
+          ].forEach((k) => {
+            const input = form.querySelector(`[name="${k}"]`);
+            if (input && p[k]) input.value = p[k];
+          });
+          UI.toast(`已带出「${plate}」的车辆与设备档案信息`, 'success');
+        } catch (err) { UI.toast(err.message || '档案查询失败', 'error'); }
       }
     });
 
@@ -577,6 +628,51 @@
         await render(); return;
       }
 
+      /* ---------- 批量 / 单条验收 ---------- */
+      case 'batch-accept': {
+        const ids = Array.from(document.querySelectorAll('input[data-wo-id]:checked')).map((cb) => Number(cb.dataset.woId));
+        if (!ids.length) throw new Error('请先勾选要验收的工单（仅已完成 / 已关闭可勾选）');
+        openAcceptModal(ids);
+        return;
+      }
+
+      case 'accept-wo': {
+        openAcceptModal([Number(id)]);
+        return;
+      }
+
+      /* ---------- 车辆设备档案 ---------- */
+      case 'profile-create':
+        UI.modal({ title: '新增车辆设备档案', body: Views.modals.profileEdit(null, state.meta), wide: true }); return;
+
+      case 'profile-edit': {
+        const target = (state.profileList || []).find((p) => p.id === Number(id));
+        if (!target) throw new Error('未找到该档案，请刷新页面后重试');
+        UI.modal({ title: `编辑档案 · ${target.plate_no}`, body: Views.modals.profileEdit(target, state.meta), wide: true }); return;
+      }
+
+      case 'profile-delete':
+        confirmModal('删除车辆档案',
+          `确定删除「${UI.esc(el.dataset.plate)}」的档案吗？删除后录入工单时不再自动带出，历史工单不受影响。`,
+          'profile-delete-do', { profileId: Number(id) }); return;
+
+      case 'profile-delete-do': {
+        await Api.del(`vehicle-profiles/${state.modalContext.profileId}`);
+        UI.closeModal(); UI.toast('档案已删除', 'success'); await render(); return;
+      }
+
+      case 'profile-import':
+        UI.modal({ title: '批量导入车辆设备档案', body: Views.modals.profileImport(), wide: true }); return;
+
+      /* ---------- 权限分配 ---------- */
+      case 'perm-edit': {
+        const catalog = state.permCatalog;
+        const target = catalog && catalog.users.find((u) => u.id === Number(id));
+        if (!target) throw new Error('未找到该账号，请刷新页面后重试');
+        state.modalPermName = target.name;
+        UI.modal({ title: `分配权限 · ${target.name}`, body: Views.modals.permEdit(target, catalog), wide: true }); return;
+      }
+
       default: return;
     }
   }
@@ -649,8 +745,27 @@
       }
 
       case 'wo-feedback': {
-        await Api.post(`workorders/${form.dataset.id}/receive`, { feedback: data.feedback });
+        const payload = {
+          feedback: data.feedback,
+          onsite_check_desc: data.onsite_check_desc,
+          used_parts: data.used_parts
+        };
+        if (data.fault_types) payload.fault_types = data.fault_types;
+        if (data.fault_other_remark !== undefined) payload.fault_other_remark = data.fault_other_remark;
+        await Api.post(`workorders/${form.dataset.id}/receive`, payload);
         UI.toast('已接收工单，状态：已接收任务', 'success'); await render(); return;
+      }
+
+      case 'wo-accept': {
+        const r = await Api.post('workorders/accept', {
+          ids: state.acceptIds,
+          accepted_at: data.accepted_at,
+          acceptor: data.acceptor
+        });
+        UI.closeModal();
+        const skippedNote = r.skipped && r.skipped.length ? `，${r.skipped.length} 条跳过（${r.skipped.map((s) => s.reason).join('、')}）` : '';
+        UI.toast(`已验收 ${r.accepted} 条工单${skippedNote}`, r.accepted ? 'success' : 'error');
+        await render(); return;
       }
 
       case 'wo-novisit': {
@@ -685,6 +800,7 @@
             iccid: cols[0], card_type: cols[1], imei: cols[2] || null,
             carrier: cols[3] || null, batch_no: cols[4] || null,
             card_vendor: cols[5] || null,
+            card_size: cols[6] || null,
             purchase_date: data.purchase_date || undefined
           };
         });
@@ -733,6 +849,37 @@
         const r = await Api.patch(`dicts/${form.dataset.id}`, { value: data.value });
         UI.closeModal();
         UI.toast(r.updatedRecords ? `已改名，并同步更新 ${r.updatedRecords} 条历史记录` : '字典取值已更新', 'success');
+        await render(); return;
+      }
+
+      case 'profile-filter':
+        Object.assign(state.filters.profile, data, { page: 1 });
+        await render(); return;
+
+      case 'profile-save': {
+        const payload = { ...data };
+        const r = form.dataset.id
+          ? await Api.patch(`vehicle-profiles/${form.dataset.id}`, payload)
+          : await Api.post('vehicle-profiles', payload);
+        UI.closeModal();
+        UI.toast(form.dataset.id ? '档案已更新' : '档案已新增', 'success');
+        await render(); return;
+      }
+
+      case 'profile-import': {
+        const lines = String(data.text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        if (!lines.length) throw new Error('请粘贴要导入的档案数据');
+        const r = await Api.post('vehicle-profiles/import', { text: lines.join('\n') });
+        UI.closeModal();
+        UI.toast(`导入完成：新增 ${r.imported} 条，更新 ${r.updated} 条`, 'success');
+        await render(); return;
+      }
+
+      case 'user-permissions': {
+        const perms = Array.isArray(data.permissions) ? data.permissions : [];
+        await Api.patch(`users/${form.dataset.id}/permissions`, { permissions: perms });
+        UI.closeModal();
+        UI.toast(`已保存「${state.modalPermName || '该账号'}」的权限分配（${perms.length} 项）`, 'success');
         await render(); return;
       }
 

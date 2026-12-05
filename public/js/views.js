@@ -15,7 +15,10 @@ window.UI = (function () {
     const str = String(s || '');
     return str.length > n ? `${str.slice(0, n)}…` : str;
   }
-  const woClass = { '待处理': 'tag-wait', '已接收任务': 'tag-received', '已完成': 'tag-done', '已关闭': 'tag-closed', '已取消': 'tag-cancel' };
+  const woClass = {
+    '待处理': 'tag-wait', '已接收任务': 'tag-received', '已完成': 'tag-done',
+    '已关闭': 'tag-closed', '已取消': 'tag-cancel', '已验收': 'tag-done'
+  };
   const simClass = { '在库': 'tag-stock', '已领用': 'tag-issued', '使用中': 'tag-using', '已使用': 'tag-used', '已注销': 'tag-void' };
   function woTag(s) { return `<span class="tag ${woClass[s] || 'tag-closed'}">${esc(s)}</span>`; }
   function simTag(s) { return `<span class="tag ${simClass[s] || 'tag-closed'}">${esc(s)}</span>`; }
@@ -174,6 +177,7 @@ window.Views = (function () {
     return `<div class="page-head compact-head">
       <div><h2>工单管理</h2><p>按完成日期、客户姓名、类别等条件检索，支持导出 CSV</p></div>
       <div class="btn-row">
+        ${isStaff ? '<button class="btn btn-outline btn-sm" data-action="batch-accept">验收完成</button>' : ''}
         ${isStaff ? '<button class="btn btn-outline btn-sm" data-action="export-wo">导出 CSV</button>' : ''}
         ${isStaff ? '<button class="btn btn-primary btn-sm" data-action="new-wo">+ 录入工单</button>' : ''}
       </div>
@@ -186,8 +190,8 @@ window.Views = (function () {
       <form class="wo-filter-row" data-form="wo-filter">
         <input class="input input-sm" name="keyword" placeholder="编号 / 企业 / 车牌 / 司机" value="${E(f.keyword)}">
         <input class="input input-sm" name="customer" placeholder="客户姓名" value="${E(f.customer)}">
-        <select class="select input-sm" name="category">${UI.option(['新装', '维护'], f.category, '全部类别')}</select>
-        <select class="select input-sm" name="status">${UI.option(['待处理', '已接收任务', '已完成', '已关闭', '已取消'], f.status, '全部状态')}</select>
+        <select class="select input-sm" name="category">${UI.option(meta.categories || ['新装', '维护'], f.category, '全部类别')}</select>
+        <select class="select input-sm" name="status">${UI.option(['待处理', '已接收任务', '已完成', '已关闭', '已验收', '已取消'], f.status, '全部状态')}</select>
         <span class="date-range"><span>完成日期</span>
           <input class="input input-sm" type="date" name="doneFrom" value="${E(f.doneFrom)}">
           <i>~</i>
@@ -198,9 +202,11 @@ window.Views = (function () {
         <button type="button" class="btn btn-outline btn-sm" data-action="wo-reset">重置</button>
       </form>
       <div class="table-wrap">${data.list.length ? `<table class="data table-compact"><thead><tr>
+        ${isStaff ? '<th class="cell-check" style="width:36px"></th>' : ''}
         <th>工单编号</th><th>日期 / 类别</th><th>企业 / 车牌</th><th>运营 / 车辆</th><th>司机 / 客户</th><th>运维需求</th>
-        <th>状态</th><th>处理工程师</th><th>SIM</th><th>操作</th>
+        <th>状态</th><th>派单 / 验收</th><th>SIM</th><th>操作</th>
       </tr></thead><tbody>${data.list.map((r) => `<tr>
+        ${isStaff ? `<td class="cell-check"><input type="checkbox" class="checkbox" data-wo-id="${r.id}" ${['已完成', '已关闭'].includes(r.status) ? '' : 'disabled'}></td>` : ''}
         <td data-label="工单编号"><div class="cell-title mono">${E(r.code)}</div><div class="cell-sub">${E(r.device_type)}</div></td>
         <td data-label="日期 / 类别">${E(r.order_date)}<div class="cell-sub">${E(r.category)}</div></td>
         <td data-label="企业 / 车牌"><div class="cell-title">${E(UI.truncate(r.enterprise, 16))}</div><div class="cell-sub mono">${E(r.plate_no)}</div></td>
@@ -208,7 +214,10 @@ window.Views = (function () {
         <td data-label="司机 / 客户">${E(r.driver_name || '—')}<div class="cell-sub">${E(r.customer_contact || '—')} · ${E(r.driver_phone || '—')}</div></td>
         <td data-label="运维需求" class="muted">${E(UI.truncate(r.requirement || r.remark, 24))}</td>
         <td data-label="状态">${UI.woTag(r.status)}</td>
-        <td data-label="处理工程师">${r.assignee_name ? E(r.assignee_name) : '<span class="tag tag-public">公共池</span>'}</td>
+        <td data-label="派单 / 验收">${r.assignee_kind === 'self' ? '客户自行维护'
+          : r.assignee_kind === 'remote' ? `异地技术${r.remote_note ? `（${E(UI.truncate(r.remote_note, 8))}）` : ''}`
+            : r.assignee_name ? E(r.assignee_name) : '<span class="tag tag-public">公共池</span>'}
+          ${r.accepted_at ? `<div class="cell-sub">已验收 · ${E(r.acceptor || '—')}</div>` : ''}</td>
         <td data-label="SIM" class="mono">${r.sim_iccid ? E(r.sim_iccid.slice(-4)) : '—'}</td>
         <td class="actions">
           <button class="btn btn-outline btn-sm" data-action="open-wo" data-id="${r.id}">详情</button>
@@ -222,8 +231,13 @@ window.Views = (function () {
 
   /* ---------------- 工单录入（三列紧凑，一屏可填完） ---------------- */
   function workorderNew(meta) {
-    const engineerOptions = [{ value: '', label: '不指定（进入公共待处理池）' }]
-      .concat(meta.engineers.map((e) => ({ value: e.id, label: `${e.name}（${e.phone}）` })));
+    const assigneeOptions = [
+      { value: '', label: '不指定（进入公共待处理池）' },
+      { value: 'self', label: '客户自行维护' },
+      { value: 'remote', label: '异地技术' }
+    ].concat(meta.engineers.map((e) => ({
+      value: `engineer:${e.id}`, label: `${e.name}（${e.phone}）`
+    })));
     const statusOptions = meta.dicts.operatingStatus && meta.dicts.operatingStatus.length
       ? meta.dicts.operatingStatus : OPERATING_STATUS;
     const vehicleOptions = meta.dicts.vehicleType && meta.dicts.vehicleType.length
@@ -237,10 +251,14 @@ window.Views = (function () {
     <div class="card"><div class="card-body compact-body">
       <form data-form="wo-create" class="form-grid three-col compact-form">
         ${UI.field('工单日期', 'order_date', { type: 'date', value: today(), required: true, compact: true })}
-        ${UI.field('工单类别', 'category', { options: ['新装', '维护'], value: '新装', required: true, placeholder: '', compact: true })}
-        ${UI.field('指定工程师', 'assignee_id', { options: engineerOptions, value: '', placeholder: '', compact: true })}
+        ${UI.field('工单类别', 'category', { options: meta.categories || ['新装', '维护'], value: '新装', required: true, placeholder: '', compact: true })}
+        ${UI.field('派单方式', 'assignee_target', { options: assigneeOptions, value: '', placeholder: '', compact: true })}
+        ${UI.field('异地技术备注', 'remote_note', { compact: true, placeholder: '选择异地技术时必填' })}
         ${UI.field('企业名称', 'enterprise', { required: true, placeholder: '请输入企业全称', compact: true })}
-        ${UI.field('车牌号码', 'plate_no', { required: true, placeholder: '如 粤BD12345', compact: true })}
+        ${UI.field('车牌号码', 'plate_no', {
+          required: true, placeholder: '如 粤BD12345', compact: true,
+          attrs: 'data-action="profile-lookup"', help: '输入档案中已有车牌可自动带出车辆与设备信息'
+        })}
         ${UI.field('设备类别', 'device_type', { options: meta.dicts.deviceType, value: meta.dicts.deviceType[0] || '', required: true, placeholder: '', compact: true })}
         ${UI.field('司机姓名（选填）', 'driver_name', { placeholder: '可留空', compact: true })}
         ${UI.field('司机联系方式（选填）', 'driver_phone', { type: 'tel', placeholder: '可留空', attrs: 'maxlength="11"', compact: true })}
@@ -253,7 +271,7 @@ window.Views = (function () {
         ${UI.field('车辆类型', 'vehicle_type', { options: vehicleOptions, value: '普货', required: true, placeholder: '', compact: true })}
         <div class="span-3 form-section-title">故障与运维信息</div>
         ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', faultOptions, [], { span: 3, compact: true })}
-        ${UI.field('客户故障描述', 'customer_fault_desc', { rows: 2, span: 2, compact: true, placeholder: '客户反馈的故障现象' })}
+        ${UI.field('其他故障备注（选择「其他」时必填）', 'fault_other_remark', { rows: 2, span: 2, compact: true, placeholder: '请说明具体故障现象' })}
         ${UI.field('本次维护使用配件', 'used_parts', { rows: 2, compact: true, placeholder: '选填' })}
         ${UI.field('运维人员现场检查描述', 'onsite_check_desc', { rows: 2, span: 2, compact: true, placeholder: '工程师现场检查情况，可现场后补' })}
         <div class="span-3 form-section-title">设备信息</div>
@@ -299,6 +317,10 @@ window.Views = (function () {
       actionBar = `<form class="wo-actions" data-form="wo-feedback" data-id="${d.id}">
         <span class="wo-actions-label">沟通反馈</span>
         <textarea class="textarea input-sm" name="feedback" rows="2" placeholder="与司机沟通后填写了解到的情况" required>${E(d.feedback || '')}</textarea>
+        <textarea class="textarea input-sm" name="onsite_check_desc" rows="2" placeholder="运维人员现场检查描述（必填）" required>${E(d.onsite_check_desc || '')}</textarea>
+        <textarea class="textarea input-sm" name="used_parts" rows="2" placeholder="本次维护使用配件（必填）" required>${E(d.used_parts || '')}</textarea>
+        <div style="flex:1 1 100%">${UI.checkboxes('设备故障类型（现场检修后可更改，选填）', 'fault_types', meta.dicts.faultType || FAULT_TYPES, d.faultTypeList || [], { compact: true })}</div>
+        <input class="input input-sm" name="fault_other_remark" placeholder="其他故障备注（选「其他」时必填）" value="${E(d.fault_other_remark || '')}">
         <button type="button" class="btn btn-outline btn-sm" data-action="voice-input" data-target="feedback">🎤 语音</button>
         <button type="submit" class="btn btn-primary btn-sm" data-action="receive-submit">需要上门 · 接收</button>
         <button type="button" class="btn btn-outline btn-sm" data-action="no-visit" data-id="${d.id}">不需要上门 · 结束</button>
@@ -352,7 +374,8 @@ window.Views = (function () {
       <div class="btn-row"><button class="btn btn-outline btn-sm" data-action="nav" data-route="workorders">返回列表</button>
         ${isStaff ? `<button class="btn btn-outline btn-sm" data-action="share-wo" data-id="${d.id}">分享到技术运维群</button>` : ''}
         ${isStaff && canAct ? `<button class="btn btn-outline btn-sm" data-action="edit-wo" data-id="${d.id}">修改工单</button>` : ''}
-        ${isStaff && !['已完成', '已取消'].includes(d.status) ? `<button class="btn btn-danger btn-sm" data-action="cancel-wo" data-id="${d.id}">作废工单</button>` : ''}
+        ${isStaff && !['已完成', '已取消', '已验收'].includes(d.status) ? `<button class="btn btn-danger btn-sm" data-action="cancel-wo" data-id="${d.id}">作废工单</button>` : ''}
+        ${isStaff && ['已完成', '已关闭'].includes(d.status) ? `<button class="btn btn-primary btn-sm" data-action="accept-wo" data-id="${d.id}">验收完成</button>` : ''}
       </div>
     </div>
     <div class="card wo-detail">
@@ -362,39 +385,39 @@ window.Views = (function () {
         <section class="wo-section">
           <h4>工单信息</h4>
           <div class="kv-grid kv-4">
+            ${kv('车牌号码', `<span class="mono">${E(d.plate_no)}</span>`)}
+            ${kv('运营状况', E(d.operating_status || '—'))}
+            ${kv('车辆类型', E(d.vehicle_type || '—'))}
+            ${kv('设备类别', E(d.device_type))}
+            ${kv('设备厂家', E(d.device_manufacturer || '—'))}
+            ${kv('设备型号', E(d.device_model || '—'))}
+            ${kv('主机路数', E(d.main_channels || '—'))}
+            ${kv('BSD 盲区', E(d.has_bsd || '—'))}
+            ${kv('显示屏尺寸', E(d.screen_size || '—'))}
+            ${kv('硬盘容量', d.hdd_capacity ? `${E(d.hdd_capacity)} G` : '—')}
+            ${kv('存储类型', E(d.storage_type || '—'))}
             ${kv('司机姓名', driver)}
             ${kv('司机联系方式', driverPhone)}
             ${kv('客户联系人', E(d.customer_contact || '—'))}
-            ${kv('设备类别', E(d.device_type))}
+            ${kv('派单方式', d.assignee_kind === 'self' ? '客户自行维护'
+              : d.assignee_kind === 'remote' ? `异地技术${d.remote_note ? `（${E(d.remote_note)}）` : ''}`
+                : d.assignee ? E(d.assignee.name) : '公共待处理池')}
             ${kv('维修地点', E(d.location || '—'))}
-            ${kv('关联 SIM 卡', d.sim ? `<span class="mono">${E(d.sim.iccid)}</span> ${UI.simTag(d.sim.status)}` : '未使用')}
+            ${kv('关联 SIM 卡', d.sim ? `<span class="mono">${E(d.sim.iccid)}</span> ${UI.simTag(d.sim.status)}` : '常规维护未配卡')}
             ${kv('接收时间', UI.dt(d.received_at))}
             ${kv('完成 / 关闭', `${UI.dt(d.completed_at)} / ${UI.dt(d.closed_at)}`)}
+            ${kv('验收', d.accepted_at ? `${E(d.accepted_at)} · ${E(d.acceptor || '—')}` : '尚未验收')}
             ${kv('运维需求', E(d.requirement || '—'), true)}
             ${d.remark ? kv('备注', E(d.remark), true) : ''}
           </div>
         </section>
         <section class="wo-section">
-          <h4>车辆与故障信息</h4>
+          <h4>故障与运维信息</h4>
           <div class="kv-grid kv-3">
-            ${kv('运营状况', E(d.operating_status || '—'))}
-            ${kv('车辆类型', E(d.vehicle_type || '—'))}
             ${kv('设备故障类型', d.faultTypeList && d.faultTypeList.length ? E(d.faultTypeList.join('、')) : '—')}
-            ${kv('客户故障描述', E(d.customer_fault_desc || '—'), true)}
+            ${d.fault_other_remark ? kv('其他故障备注', E(d.fault_other_remark), true) : ''}
             ${kv('运维人员现场检查描述', E(d.onsite_check_desc || '—'), true)}
             ${kv('本次维护使用配件', E(d.used_parts || '—'), true)}
-          </div>
-        </section>
-        <section class="wo-section">
-          <h4>设备配置</h4>
-          <div class="kv-grid kv-4">
-            ${kv('设备厂家', E(d.device_manufacturer || '—'))}
-            ${kv('设备型号', E(d.device_model || '—'))}
-            ${kv('主机路数', E(d.main_channels || '—'))}
-            ${kv('是否配备 BSD 盲区', E(d.has_bsd || '—'))}
-            ${kv('显示屏尺寸', E(d.screen_size || '—'))}
-            ${kv('硬盘容量', d.hdd_capacity ? `${E(d.hdd_capacity)} G` : '—')}
-            ${kv('存储类型', E(d.storage_type || '—'))}
           </div>
         </section>
         <section class="wo-section">
@@ -461,7 +484,7 @@ window.Views = (function () {
       </tr></thead><tbody>${data.list.map((r) => `<tr>
         ${selectable ? `<td class="cell-check"><input type="checkbox" class="checkbox" data-sim-id="${r.id}" ${['在库', '已领用'].includes(r.status) || r.pending_return ? '' : 'disabled'}></td>` : ''}
         <td data-label="ICCID"><div class="cell-title mono">${E(r.iccidMasked)}</div><div class="cell-sub mono">${E(r.iccid)}</div></td>
-        <td data-label="卡类别 / 运营商">${E(r.card_type)}<div class="cell-sub">${E(r.carrier || '—')}</div></td>
+        <td data-label="卡类别 / 运营商">${E(r.card_type)}${r.card_size ? `<span class="cell-sub">${E(r.card_size)}</span>` : ''}<div class="cell-sub">${E(r.carrier || '—')}</div></td>
         <td data-label="卡商全称">${E(r.card_vendor || '—')}</td>
         <td data-label="企业名称 / 车牌"><div class="cell-title">${E(UI.truncate(r.workorder_enterprise || '—', 14))}</div><div class="cell-sub mono">${E(r.workorder_plate || '—')}</div></td>
         <td data-label="车辆类型 / 设备类型">${E(r.workorder_vehicle_type || '—')}<div class="cell-sub">${E(r.workorder_device_type || '—')}</div></td>
@@ -587,6 +610,79 @@ window.Views = (function () {
     </div>`;
   }
 
+  /* ---------------- 车辆设备档案 ---------------- */
+  function vehicleProfiles(state, data, meta) {
+    const isStaff = ['客服', '系统管理员'].includes(meta.user.role);
+    const f = state.filters.profile;
+    return `<div class="page-head compact-head">
+      <div><h2>车辆设备档案</h2><p>按车牌维护车辆与设备信息，录入工单时输入已有车牌可自动带出，无需重复填写</p></div>
+      <div class="btn-row">
+        ${isStaff ? `<button class="btn btn-outline btn-sm" data-action="profile-import">批量导入</button>
+          <button class="btn btn-primary btn-sm" data-action="profile-create">+ 新增档案</button>` : ''}
+      </div>
+    </div>
+    <div class="card wo-panel">
+      <form class="wo-filter-row" data-form="profile-filter">
+        <input class="input input-sm" name="keyword" placeholder="车牌 / 企业 / 设备型号" value="${E(f.keyword)}">
+        <input class="input input-sm" name="plateNo" placeholder="车牌号码" value="${E(f.plateNo)}">
+        <button type="submit" class="btn btn-primary btn-sm">查询</button>
+        <button type="button" class="btn btn-outline btn-sm" data-action="profile-reset">重置</button>
+      </form>
+      <div class="table-wrap">${data.list.length ? `<table class="data table-compact"><thead><tr>
+        <th>车牌号码</th><th>企业 / 运营状况</th><th>车辆类型</th><th>设备类别 / 型号</th>
+        <th>厂家 / 路数</th><th>BSD / 显示屏</th><th>硬盘 / 存储</th><th>更新时间</th>
+        ${isStaff ? '<th>操作</th>' : ''}
+      </tr></thead><tbody>${data.list.map((p) => `<tr>
+        <td data-label="车牌号码" class="mono cell-title">${E(p.plate_no)}</td>
+        <td data-label="企业 / 运营">${E(UI.truncate(p.enterprise || '—', 14))}<div class="cell-sub">${E(p.operating_status || '—')}</div></td>
+        <td data-label="车辆类型">${E(p.vehicle_type || '—')}</td>
+        <td data-label="设备类别 / 型号">${E(p.device_type || '—')}<div class="cell-sub">${E(p.device_model || '—')}</div></td>
+        <td data-label="厂家 / 路数">${E(p.device_manufacturer || '—')}<div class="cell-sub">${E(p.main_channels || '—')}</div></td>
+        <td data-label="BSD / 显示屏">${E(p.has_bsd || '—')}<div class="cell-sub">${E(p.screen_size || '—')}</div></td>
+        <td data-label="硬盘 / 存储">${p.hdd_capacity ? `${E(p.hdd_capacity)}G` : '—'}<div class="cell-sub">${E(p.storage_type || '—')}</div></td>
+        <td data-label="更新时间" class="muted">${UI.dt(p.updated_at)}</td>
+        ${isStaff ? `<td class="actions">
+          <button class="btn btn-outline btn-sm" data-action="profile-edit" data-id="${p.id}">编辑</button>
+          <button class="btn btn-danger btn-sm" data-action="profile-delete" data-id="${p.id}" data-plate="${E(p.plate_no)}">删除</button>
+        </td>` : ''}
+      </tr>`).join('')}</tbody></table>` : UI.empty('暂无车辆设备档案，可新增或批量导入')}</div>
+      ${UI.pagination(data.page, data.pageSize, data.total)}
+    </div>`;
+  }
+
+  /* ---------------- 权限配置 ---------------- */
+  function permissionPanel(catalog, meta) {
+    const canEdit = meta.user.role === '系统管理员';
+    const permGroupName = (p) => p.key.startsWith('workorder.') ? '工单管理'
+      : p.key.startsWith('sim.') ? 'SIM 卡管理' : '系统与数据管理';
+    const groups = {};
+    catalog.catalog.forEach((p) => { const g = permGroupName(p); (groups[g] = groups[g] || []).push(p); });
+    const groupHtml = Object.entries(groups).map(([name, items]) => `
+      <div class="perm-group"><div class="perm-group-title">${E(name)}</div>
+        <div class="perm-group-items">${items.map((p) => `<span class="perm-item" title="${E(p.key)}">${E(p.label)}</span>`).join('')}</div>
+      </div>`).join('');
+    return `<div class="page-head compact-head"><div><h2>权限配置</h2>
+        <p>按角色默认授权，管理员可为单个账号单独分配权限；系统管理员默认拥有全部权限</p></div></div>
+    <div class="card"><div class="card-head"><h3>权限项清单</h3><span class="sub">共 ${catalog.catalog.length} 项</span></div>
+      <div class="card-body perm-catalog">${groupHtml}</div></div>
+    <div class="card" style="margin-top:14px"><div class="card-head"><h3>账号权限分配</h3><span class="sub">${catalog.users.length} 人</span></div>
+      <div class="table-wrap"><table class="data table-compact"><thead><tr>
+        <th>姓名</th><th>手机号</th><th>角色</th><th>已授权权限</th><th>操作</th>
+      </tr></thead><tbody>${catalog.users.map((u) => `<tr>
+        <td data-label="姓名" class="cell-title">${E(u.name)}</td>
+        <td data-label="手机号" class="mono">${E(u.phone)}</td>
+        <td data-label="角色">${E(u.role)}</td>
+        <td data-label="已授权权限">${u.role === '系统管理员'
+          ? '<span class="tag tag-stock">全部权限</span>'
+          : (u.permissions.length ? u.permissions.map((k) => {
+              const item = catalog.catalog.find((p) => p.key === k);
+              return `<span class="perm-mini">${E(item ? item.label : k)}</span>`;
+            }).join('') : '<span class="muted">无额外权限</span>')}</td>
+        <td class="actions">${canEdit && u.role !== '系统管理员'
+          ? `<button class="btn btn-outline btn-sm" data-action="perm-edit" data-id="${u.id}" data-name="${E(u.name)}">分配权限</button>` : '—'}</td>
+      </tr>`).join('')}</tbody></table></div></div>`;
+  }
+
   /* ---------------- 模态框表单 ---------------- */
   const modals = {
     password: () => `<form data-form="password" class="form-grid">
@@ -598,6 +694,7 @@ window.Views = (function () {
     simCreate: (meta) => `<form data-form="sim-create" class="form-grid">
       ${UI.field('ICCID', 'iccid', { required: true, placeholder: '6~22 位数字', help: 'SIM 卡唯一标识，不可重复' })}
       ${UI.field('卡类别', 'card_type', { options: meta.dicts.cardType, value: meta.dicts.cardType[0] || '', required: true, placeholder: '' })}
+      ${UI.field('卡大小', 'card_size', { options: meta.cardSizes || ['大卡', '中卡', '小卡'], value: '', placeholder: '请选择（选填）' })}
       ${UI.field('卡商全称', 'card_vendor', { span: true, placeholder: '如 深圳市迅捷通信有限公司（选填）' })}
       ${UI.field('关联设备 IMEI', 'imei', { placeholder: '选填，终端设备编号' })}
       ${UI.field('运营商', 'carrier', { placeholder: '如 移动 / 联通 / 电信' })}
@@ -606,10 +703,10 @@ window.Views = (function () {
       ${UI.field('备注', 'remark', { span: true, placeholder: '选填' })}
       <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">确认入库</button></div>
     </form>`,
-    simImport: () => `<div class="notice">每行一张卡，逗号或制表符分隔：<b>ICCID, 卡类别, IMEI, 运营商, 批次号, 卡商全称</b>。仅 ICCID 与卡类别必填；重复 ICCID 会导致整批回滚。</div>
+    simImport: () => `<div class="notice">每行一张卡，逗号或制表符分隔：<b>ICCID, 卡类别, IMEI, 运营商, 批次号, 卡商全称, 卡大小</b>。仅 ICCID 与卡类别必填；卡大小可填 大卡 / 中卡 / 小卡；重复 ICCID 会导致整批回滚。</div>
       <form data-form="sim-import">
         <div class="field"><span class="field-label">批量数据<span class="req">*</span></span>
-          <textarea class="textarea" name="text" rows="9" placeholder="89860012345678900011,小卡,86100000000000001,移动,BATCH-2026-002,深圳市迅捷通信有限公司&#10;89860012345678900012,全网卡,,联通,BATCH-2026-002," required></textarea></div>
+          <textarea class="textarea" name="text" rows="9" placeholder="89860012345678900011,全网卡,86100000000000001,移动,BATCH-2026-002,深圳市迅捷通信有限公司,大卡&#10;89860012345678900012,中卡,,联通,BATCH-2026-002,," required></textarea></div>
         <div class="field"><span class="field-label">采购日期</span>
           <input class="input" type="date" name="purchase_date" value="${today()}"></div>
         <button type="submit" class="btn btn-primary">解析并导入</button>
@@ -672,6 +769,14 @@ window.Views = (function () {
       <button type="submit" class="btn btn-primary">保存修改</button>
     </form>`,
     editWo: (d, meta) => {
+      const assigneeOptions = [
+        { value: '', label: '不指定（公共池）' },
+        { value: 'self', label: '客户自行维护' },
+        { value: 'remote', label: '异地技术' }
+      ].concat(meta.engineers.map((e) => ({ value: `engineer:${e.id}`, label: e.name })));
+      const currentTarget = d.assignee_kind === 'engineer' && d.assignee_id
+        ? `engineer:${d.assignee_id}`
+        : (d.assignee_kind === 'self' || d.assignee_kind === 'remote' ? d.assignee_kind : '');
       const statusOptions = meta.dicts.operatingStatus && meta.dicts.operatingStatus.length
         ? meta.dicts.operatingStatus : OPERATING_STATUS;
       const vehicleOptions = meta.dicts.vehicleType && meta.dicts.vehicleType.length
@@ -679,11 +784,9 @@ window.Views = (function () {
       const faultOptions = meta.dicts.faultType && meta.dicts.faultType.length
         ? meta.dicts.faultType : FAULT_TYPES;
       return `<form data-form="wo-edit" data-id="${d.id}" class="form-grid">
-      ${UI.field('工单类别', 'category', { options: ['新装', '维护'], value: d.category, required: true, placeholder: '' })}
-      ${UI.field('指定工程师', 'assignee_id', {
-        options: [{ value: '', label: '不指定（公共待处理池）' }].concat(meta.engineers.map((e) => ({ value: e.id, label: e.name }))),
-        value: d.assignee_id || '', placeholder: ''
-      })}
+      ${UI.field('工单类别', 'category', { options: meta.categories || ['新装', '维护'], value: d.category, required: true, placeholder: '' })}
+      ${UI.field('派单方式', 'assignee_target', { options: assigneeOptions, value: currentTarget, placeholder: '' })}
+      ${UI.field('异地技术备注', 'remote_note', { value: d.remote_note || '', placeholder: '选择异地技术时必填' })}
       ${UI.field('企业名称', 'enterprise', { value: d.enterprise, required: true })}
       ${UI.field('车牌号码', 'plate_no', { value: d.plate_no, required: true })}
       ${UI.field('司机姓名（选填）', 'driver_name', { value: d.driver_name || '' })}
@@ -697,7 +800,7 @@ window.Views = (function () {
       ${UI.field('车辆类型', 'vehicle_type', { options: vehicleOptions, value: d.vehicle_type || '普货', placeholder: '' })}
       <div class="span-2 form-section-title">故障与运维信息</div>
       ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', faultOptions, d.faultTypeList || [], { span: 2 })}
-      ${UI.field('客户故障描述', 'customer_fault_desc', { rows: 2, value: d.customer_fault_desc || '', span: true })}
+      ${UI.field('其他故障备注（选「其他」时必填）', 'fault_other_remark', { rows: 2, value: d.fault_other_remark || '', span: true })}
       ${UI.field('运维人员现场检查描述', 'onsite_check_desc', { rows: 2, value: d.onsite_check_desc || '', span: true })}
       ${UI.field('本次维护使用配件', 'used_parts', { value: d.used_parts || '', span: true })}
       <div class="span-2 form-section-title">设备信息</div>
@@ -719,8 +822,55 @@ window.Views = (function () {
       <div class="field"><span class="field-label">派单文案</span>
         <textarea class="textarea" id="share-text" rows="14" readonly>${E(share.text)}</textarea></div>
       <div class="btn-row"><button type="button" class="btn btn-primary" data-action="copy-share">复制文案</button></div>`,
+    acceptWo: (ctx) => {
+      const n = ctx.ids ? ctx.ids.length : 1;
+      return `<form data-form="wo-accept" class="form-grid">
+        <div class="span-2 notice">将对 <b>${n}</b> 条已完成 / 已关闭的工单登记验收，验收后状态变为「已验收」。不符合状态的工单会自动跳过。</div>
+        ${UI.field('验收时间', 'accepted_at', { type: 'datetime-local', value: ctx.defaultTime || '', required: true, span: true })}
+        ${UI.field('验收人', 'acceptor', { value: ctx.defaultAcceptor || '', required: true, span: true, placeholder: '请输入验收人姓名' })}
+        <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">确认验收完成</button></div>
+      </form>`;
+    },
+    profileEdit: (p, meta) => {
+      const row = p || {};
+      const statusOptions = meta.dicts.operatingStatus && meta.dicts.operatingStatus.length ? meta.dicts.operatingStatus : OPERATING_STATUS;
+      const vehicleOptions = meta.dicts.vehicleType && meta.dicts.vehicleType.length ? meta.dicts.vehicleType : VEHICLE_TYPES;
+      const faultFree = (v) => v || '';
+      return `<form data-form="profile-save" data-id="${row.id || ''}" class="form-grid">
+        ${UI.field('车牌号码', 'plate_no', { value: faultFree(row.plate_no), required: true, span: true, placeholder: '如 粤BD12345', attrs: 'maxlength="20"' })}
+        ${UI.field('企业名称', 'enterprise', { value: faultFree(row.enterprise), placeholder: '选填' })}
+        ${UI.field('运营状况', 'operating_status', { options: statusOptions, value: faultFree(row.operating_status) || '正常', placeholder: '' })}
+        ${UI.field('车辆类型', 'vehicle_type', { options: vehicleOptions, value: faultFree(row.vehicle_type) || '普货', placeholder: '' })}
+        ${UI.field('设备类别', 'device_type', { options: meta.dicts.deviceType, value: faultFree(row.device_type), placeholder: '请选择' })}
+        <div class="span-2 form-section-title">设备信息</div>
+        ${UI.field('设备厂家', 'device_manufacturer', { value: faultFree(row.device_manufacturer), placeholder: '选填' })}
+        ${UI.field('设备型号', 'device_model', { value: faultFree(row.device_model), placeholder: '选填' })}
+        ${UI.field('主机路数', 'main_channels', { value: faultFree(row.main_channels), placeholder: '如 8 路' })}
+        ${UI.field('是否配备 BSD 盲区', 'has_bsd', { options: ['否', '是'], value: faultFree(row.has_bsd) || '否', placeholder: '' })}
+        ${UI.field('显示屏尺寸', 'screen_size', { value: faultFree(row.screen_size), placeholder: '如 7 寸' })}
+        ${UI.field('硬盘容量（G）', 'hdd_capacity', { value: faultFree(row.hdd_capacity), placeholder: '如 500', attrs: 'inputmode="numeric"' })}
+        ${UI.field('存储类型', 'storage_type', { options: STORAGE_TYPES, value: faultFree(row.storage_type), placeholder: '请选择' })}
+        <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存档案</button></div>
+      </form>`;
+    },
+    profileImport: () => `<div class="notice">每行一辆车，逗号或制表符分隔，列顺序：<b>车牌, 企业, 运营状况, 车辆类型, 设备类别, 设备厂家, 设备型号, 主机路数, BSD, 显示屏, 硬盘容量, 存储类型</b>。仅车牌必填；同车牌重复导入会覆盖更新。</div>
+      <form data-form="profile-import">
+        <div class="field"><span class="field-label">批量数据<span class="req">*</span></span>
+          <textarea class="textarea" name="text" rows="9" placeholder="粤BD12345,侨城,正常,客运,录像机,有为,K5-P,8路,是,7寸,500,固态&#10;粤B54321,某某物流,正常,普货,录像机,海康,DS-7808,8路,否,10寸,1000,机械" required></textarea></div>
+        <button type="submit" class="btn btn-primary">解析并导入</button>
+      </form>`,
+    permEdit: (target, catalog) => {
+      const checked = target.permissions || [];
+      const boxes = catalog.catalog.map((p) => `<label class="check-item">
+        <input type="checkbox" class="checkbox" name="permissions" value="${E(p.key)}" ${checked.includes(p.key) ? 'checked' : ''}>${E(p.label)}</label>`).join('');
+      return `<form data-form="user-permissions" data-id="${target.id}">
+        <div class="notice">为 <b>${E(target.name)}</b>（${E(target.role)}）勾选权限。保存后按勾选清单生效（覆盖角色默认，清空全部将恢复该角色默认权限）；系统管理员无需分配，默认拥有全部权限。</div>
+        <div class="field"><span class="field-label">可分配权限</span><div class="check-grid">${boxes}</div></div>
+        <div class="btn-row" style="margin-top:12px"><button type="submit" class="btn btn-primary">保存权限</button></div>
+      </form>`;
+    },
     photoZoom: (src) => `<div style="text-align:center"><img src="${E(src)}" alt="现场照片" style="max-width:100%;max-height:70vh;border-radius:8px"></div>`
   };
 
-  return { dashboard, workorders, workorderNew, workorderDetail, simcards, stats, operationLogs, users, modals, woTabs, simTabs };
+  return { dashboard, workorders, workorderNew, workorderDetail, simcards, stats, operationLogs, users, vehicleProfiles, permissionPanel, modals, woTabs, simTabs };
 })();

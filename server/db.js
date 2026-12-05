@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS workorders (
   screen_size TEXT NOT NULL DEFAULT '',
   hdd_capacity TEXT NOT NULL DEFAULT '',
   storage_type TEXT NOT NULL DEFAULT '',
+  fault_other_remark TEXT NOT NULL DEFAULT '',
+  assignee_kind TEXT NOT NULL DEFAULT 'engineer',
+  remote_note TEXT NOT NULL DEFAULT '',
+  accepted_at TEXT,
+  acceptor TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT '待处理',
   feedback TEXT,
   process_note TEXT,
@@ -100,6 +105,7 @@ CREATE TABLE IF NOT EXISTS sim_cards (
   imei TEXT,
   card_type TEXT NOT NULL,
   card_vendor TEXT NOT NULL DEFAULT '',
+  card_size TEXT NOT NULL DEFAULT '',
   carrier TEXT,
   purchase_date TEXT NOT NULL,
   batch_no TEXT,
@@ -125,6 +131,28 @@ CREATE TABLE IF NOT EXISTS sim_logs (
   detail TEXT,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS vehicle_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plate_no TEXT NOT NULL UNIQUE,
+  enterprise TEXT NOT NULL DEFAULT '',
+  operating_status TEXT NOT NULL DEFAULT '正常',
+  vehicle_type TEXT NOT NULL DEFAULT '普货',
+  device_type TEXT NOT NULL DEFAULT '',
+  device_manufacturer TEXT NOT NULL DEFAULT '',
+  device_model TEXT NOT NULL DEFAULT '',
+  main_channels TEXT NOT NULL DEFAULT '',
+  has_bsd TEXT NOT NULL DEFAULT '否',
+  screen_size TEXT NOT NULL DEFAULT '',
+  hdd_capacity TEXT NOT NULL DEFAULT '',
+  storage_type TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_permissions (
+  user_id INTEGER NOT NULL,
+  permission TEXT NOT NULL,
+  PRIMARY KEY (user_id, permission)
+);
 `);
 
 // 卡类别新口径：用户指定六类。历史演示数据中的旧取值按下表迁移；
@@ -137,9 +165,28 @@ const NEW_DICT_SETS = {
   vehicle_type: ['客运', '危运', '渣土车', '搅拌车', '普货'],
   fault_type: [
     '主机故障', '显示屏故障', '录像通道故障', '流量卡故障',
-    '硬盘故障', '司机卡故障', '盲区故障', '天线故障'
+    '硬盘故障', '司机卡故障', '盲区故障', '天线故障', '其他'
   ]
 };
+
+// 工单类别、派单方式、卡大小与可分配权限项
+const WORKORDER_CATEGORIES = ['新装', '维护', '拆机', '移机'];
+const ASSIGNEE_KINDS = ['public', 'engineer', 'self', 'remote'];
+const CARD_SIZES = ['大卡', '中卡', '小卡'];
+const PERMISSIONS = [
+  { key: 'workorder.create', label: '录入工单' },
+  { key: 'workorder.edit', label: '修改工单' },
+  { key: 'workorder.cancel', label: '作废工单' },
+  { key: 'workorder.accept', label: '验收工单' },
+  { key: 'share', label: '分享到技术运维群' },
+  { key: 'sim.manage', label: 'SIM 卡采购与管理' },
+  { key: 'sim.issue', label: 'SIM 卡领用登记' },
+  { key: 'profile.manage', label: '车辆设备档案维护' },
+  { key: 'stats.view', label: '统计报表' },
+  { key: 'log.view', label: '操作日志' },
+  { key: 'user.manage', label: '人员与权限管理' },
+  { key: 'dict.manage', label: '字典维护' }
+];
 const CARD_TYPE_MAP = {
   '小流量卡': '小卡',
   '两地大流量卡': '大卡',
@@ -167,13 +214,25 @@ function migrate() {
     ['has_bsd', "TEXT NOT NULL DEFAULT '否'"],
     ['screen_size', "TEXT NOT NULL DEFAULT ''"],
     ['hdd_capacity', "TEXT NOT NULL DEFAULT ''"],
-    ['storage_type', "TEXT NOT NULL DEFAULT ''"]
+    ['storage_type', "TEXT NOT NULL DEFAULT ''"],
+    ['fault_other_remark', "TEXT NOT NULL DEFAULT ''"],
+    ['remote_note', "TEXT NOT NULL DEFAULT ''"],
+    ['accepted_at', 'TEXT'],
+    ['acceptor', "TEXT NOT NULL DEFAULT ''"]
   ];
   for (const [name, ddl] of workorderColumns) {
     if (!columnExists('workorders', name)) db.exec(`ALTER TABLE workorders ADD COLUMN ${name} ${ddl}`);
   }
+  if (!columnExists('workorders', 'assignee_kind')) {
+    db.exec("ALTER TABLE workorders ADD COLUMN assignee_kind TEXT NOT NULL DEFAULT 'engineer'");
+    // 仅首次加列时按原 assignee_id 回填，避免每次启动覆盖 self / remote
+    db.exec("UPDATE workorders SET assignee_kind = 'public' WHERE assignee_id IS NULL");
+  }
   if (!columnExists('sim_cards', 'card_vendor')) {
     db.exec("ALTER TABLE sim_cards ADD COLUMN card_vendor TEXT NOT NULL DEFAULT ''");
+  }
+  if (!columnExists('sim_cards', 'card_size')) {
+    db.exec("ALTER TABLE sim_cards ADD COLUMN card_size TEXT NOT NULL DEFAULT ''");
   }
 
   for (const row of db.prepare("SELECT id, value FROM dicts WHERE type = 'card_type'").all()) {
@@ -249,7 +308,7 @@ function seed() {
   const yPrefix = yesterday.replace(/-/g, '');
   const orders = [
     {
-      code: `WO-${prefix}-0001`, order_date: today, category: '新装', assignee_id: null,
+      code: `WO-${prefix}-0001`, order_date: today, category: '新装', assignee_id: null, assignee_kind: 'public',
       enterprise: '深圳市德行物流有限公司', plate_no: '粤BD12345', driver_name: '陈师傅',
       driver_phone: '13800138101', customer_contact: '陈经理', device_type: '车载视频终端',
       requirement: '新车安装车载视频终端并完成调试', location: '深圳宝安停车场',
@@ -308,6 +367,32 @@ function seed() {
   ];
   for (const o of orders) insert('workorders', o);
 
+  // 车辆设备档案演示数据：录入同车牌工单时自动带出
+  const profiles = [
+    {
+      plate_no: '粤BD12345', enterprise: '深圳市德行物流有限公司',
+      operating_status: '正常', vehicle_type: '客运', device_type: '车载视频终端',
+      device_manufacturer: '海康威视', device_model: 'DS-MP7808', main_channels: '8 路',
+      has_bsd: '否', screen_size: '7 寸', hdd_capacity: '500', storage_type: '机械',
+      created_at: ts, updated_at: ts
+    },
+    {
+      plate_no: '粤A88866', enterprise: '广州顺达运输有限公司',
+      operating_status: '正常', vehicle_type: '危运', device_type: '定位终端',
+      device_manufacturer: '北斗星通', device_model: 'BD-G06', main_channels: '1 路',
+      has_bsd: '否', storage_type: 'SD 卡',
+      created_at: ts, updated_at: ts
+    },
+    {
+      plate_no: '粤S55678', enterprise: '东莞宏运车队',
+      operating_status: '正常', vehicle_type: '渣土车', device_type: '驾驶辅助设备',
+      device_manufacturer: 'emin', device_model: 'V8-BSD', main_channels: '4 路',
+      has_bsd: '是', screen_size: '10 寸', hdd_capacity: '256', storage_type: '固态',
+      created_at: ts, updated_at: ts
+    }
+  ];
+  for (const p of profiles) insert('vehicle_profiles', p);
+
   insert('workorder_logs', { workorder_id: 1, action: '创建工单', actor_id: 1, detail: '未指定工程师，进入公共待处理池', created_at: ts });
   insert('workorder_logs', { workorder_id: 2, action: '创建工单', actor_id: 1, detail: '指定工程师：李工', created_at: ts });
   insert('workorder_logs', { workorder_id: 3, action: '创建工单', actor_id: 1, detail: '指定工程师：李工', created_at: ts });
@@ -323,6 +408,7 @@ function seed() {
       imei: i <= 4 ? `86${String(10000000000000 + i)}` : null,
       card_type: NEW_CARD_TYPES[(i - 1) % NEW_CARD_TYPES.length],
       card_vendor: i % 2 ? '深圳市迅捷通信有限公司' : '广州恒信物联科技有限公司',
+      card_size: CARD_SIZES[(i - 1) % CARD_SIZES.length],
       carrier: ['移动', '联通', '电信'][i % 3],
       purchase_date: yesterday,
       batch_no: 'BATCH-2026-001',
@@ -346,4 +432,7 @@ if (db.prepare('SELECT COUNT(*) AS c FROM users').get().c === 0) {
   tx(seed);
 }
 
-module.exports = { db, DB_DIR, tx, insert, NEW_CARD_TYPES, NEW_DICT_SETS };
+module.exports = {
+  db, DB_DIR, tx, insert, NEW_CARD_TYPES, NEW_DICT_SETS,
+  WORKORDER_CATEGORIES, ASSIGNEE_KINDS, CARD_SIZES, PERMISSIONS
+};
