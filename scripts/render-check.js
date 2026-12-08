@@ -30,6 +30,13 @@ const meta = {
   overview: { myPending: 1, myProcessing: 2, publicPool: 3, totalPending: 4, pendingReturn: 1, simInStock: 5 },
   categories: ['新装', '维护', '拆机', '移机'],
   cardSizes: ['大卡', '中卡', '小卡'],
+  myPermissions: ['workorder.create', 'workorder.edit', 'workorder.cancel', 'workorder.accept', 'share',
+    'sim.stock', 'sim.issued', 'sim.using', 'sim.used', 'sim.void', 'sim.issue', 'sim.return',
+    'sim.cancel', 'sim.create', 'sim.import', 'sim.export', 'profile.manage', 'stats.view', 'log.view'],
+  simStatusPermissions: {
+    '在库': 'sim.stock', '已领用': 'sim.issued', '使用中': 'sim.using',
+    '已使用': 'sim.used', '已注销': 'sim.void'
+  },
   mySims: []
 };
 const stats = {
@@ -259,7 +266,72 @@ const cases = [
     }
     return html;
   }],
-  ['modal:photoZoom', () => V.modals.photoZoom('/uploads/a.jpg')]
+  ['modal:photoZoom', () => V.modals.photoZoom('/uploads/a.jpg')],
+  // 本轮（2026-12-08）改动
+  ['vehicleProfiles（备注列与导出按钮）', () => {
+    const profileData = { list: [{
+      id: 1, plate_no: '粤BD12345', enterprise: '测试企业', operating_status: '正常',
+      vehicle_type: '客运', device_type: '定位终端', device_manufacturer: '海康威视',
+      device_model: 'DS-MP7808', main_channels: '8 路', has_bsd: '否',
+      screen_size: '7 寸', hdd_capacity: '500', storage_type: '机械',
+      remark: '停东区停车场', updated_at: ts
+    }], total: 1, page: 1, pageSize: 25 };
+    const html = V.vehicleProfiles(state, profileData, adminMeta);
+    for (const s of ['导出 CSV', '备注', '停东区停车场']) {
+      if (!html.includes(s)) throw new Error(`档案页缺失：${s}`);
+    }
+    return html;
+  }],
+  ['modal:profileEdit（备注字段）', () => {
+    const html = V.modals.profileEdit({ plate_no: '粤BD12345', remark: '测试备注' }, meta);
+    if (!html.includes('name="remark"') || !html.includes('测试备注')) throw new Error('档案备注字段缺失');
+    return html;
+  }],
+  ['modal:staffFinish（客服处理结束）', () => {
+    const html = V.modals.staffFinish({ ...wo, assignee_kind: 'remote', remote_note: '佛山技术' });
+    for (const s of ['name="onsite_check_desc"', 'name="used_parts"', '异地技术']) {
+      if (!html.includes(s)) throw new Error(`处理结束弹窗缺失：${s}`);
+    }
+    return html;
+  }],
+  ['workorderDetail（客服处理结束按钮）', () => {
+    const remoteWo = { ...wo, assignee_id: null, assignee_kind: 'remote', remote_note: '佛山技术', status: '待处理' };
+    const html = V.workorderDetail(remoteWo, adminMeta);
+    if (!html.includes('data-action="staff-finish"')) throw new Error('客服处理结束按钮缺失');
+    return html;
+  }],
+  ['workorderDetail（接收表单隐藏检查/配件）', () => {
+    const engMeta = { ...meta, user: { ...meta.user, id: 2, role: '安装工程师' } };
+    const woEng = { ...wo, assignee_id: 2, assignee_kind: 'engineer', status: '待处理' };
+    const html = V.workorderDetail(woEng, { ...engMeta, mySims: [] });
+    const formIdx = html.indexOf('data-form="wo-feedback"');
+    if (formIdx < 0) throw new Error('接收表单未渲染');
+    const feedbackForm = html.slice(formIdx, formIdx + 1600);
+    if (feedbackForm.includes('name="onsite_check_desc"') || feedbackForm.includes('name="used_parts"')) {
+      throw new Error('接收表单仍显示现场检查/配件输入框');
+    }
+    return html;
+  }],
+  ['workorderDetail（完成表单含检查/配件必填）', () => {
+    const engMeta = { ...meta, user: { ...meta.user, id: 2, role: '安装工程师' } };
+    const woEng = { ...wo, assignee_id: 2, assignee_kind: 'engineer', status: '已接收任务' };
+    const html = V.workorderDetail(woEng, { ...engMeta, mySims: [] });
+    const idx = html.indexOf('data-form="wo-complete"');
+    const completeForm = html.slice(idx, idx + 900);
+    if (!completeForm.includes('name="onsite_check_desc"') || !completeForm.includes('name="used_parts"')) {
+      throw new Error('完成表单缺少现场检查/配件输入框');
+    }
+    if (completeForm.includes('name="process_note"')) throw new Error('完成表单仍保留处理说明输入框');
+    return html;
+  }],
+  ['simcards（细分权限按钮）', () => {
+    const limited = { ...meta, myPermissions: ['workorder.create'] };
+    const html = V.simcards(state, simData, limited);
+    if (html.includes('data-action="sim-create"') || html.includes('data-action="sim-import"')) {
+      throw new Error('无权限仍显示入库按钮');
+    }
+    return html;
+  }]
 ];
 
 let ok = 0;

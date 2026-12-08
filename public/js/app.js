@@ -664,6 +664,15 @@
       case 'profile-import':
         UI.modal({ title: '批量导入车辆设备档案', body: Views.modals.profileImport(), wide: true }); return;
 
+      case 'profile-export':
+        await Api.downloadCsv('vehicle-profiles/export', `车辆设备档案_${new Date().toISOString().slice(0, 10)}.csv`);
+        UI.toast('车辆设备档案已导出', 'success'); return;
+
+      case 'staff-finish': {
+        const d = await Api.get(`workorders/${id}`);
+        UI.modal({ title: `处理结束 · ${d.code}`, body: Views.modals.staffFinish(d), wide: true }); return;
+      }
+
       /* ---------- 权限分配 ---------- */
       case 'perm-edit': {
         const catalog = state.permCatalog;
@@ -745,11 +754,7 @@
       }
 
       case 'wo-feedback': {
-        const payload = {
-          feedback: data.feedback,
-          onsite_check_desc: data.onsite_check_desc,
-          used_parts: data.used_parts
-        };
+        const payload = { feedback: data.feedback };
         if (data.fault_types) payload.fault_types = data.fault_types;
         if (data.fault_other_remark !== undefined) payload.fault_other_remark = data.fault_other_remark;
         await Api.post(`workorders/${form.dataset.id}/receive`, payload);
@@ -774,8 +779,21 @@
       }
 
       case 'wo-complete': {
-        await Api.post(`workorders/${form.dataset.id}/complete`, { process_note: data.process_note });
+        await Api.post(`workorders/${form.dataset.id}/complete`, {
+          onsite_check_desc: data.onsite_check_desc,
+          used_parts: data.used_parts,
+          process_note: data.process_note
+        });
         UI.toast('工单已完成', 'success'); await render(); return;
+      }
+
+      case 'staff-finish': {
+        await Api.post(`workorders/${form.dataset.id}/staff-finish`, {
+          onsite_check_desc: data.onsite_check_desc,
+          used_parts: data.used_parts,
+          process_note: data.process_note
+        });
+        UI.closeModal(); UI.toast('工单已处理结束，可进行验收', 'success'); await render(); return;
       }
 
       case 'sim-filter':

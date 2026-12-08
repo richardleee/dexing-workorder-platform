@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS vehicle_profiles (
   screen_size TEXT NOT NULL DEFAULT '',
   hdd_capacity TEXT NOT NULL DEFAULT '',
   storage_type TEXT NOT NULL DEFAULT '',
+  remark TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -153,11 +154,15 @@ CREATE TABLE IF NOT EXISTS user_permissions (
   permission TEXT NOT NULL,
   PRIMARY KEY (user_id, permission)
 );
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
 `);
 
-// 卡类别新口径：用户指定六类。历史演示数据中的旧取值按下表迁移；
-// 映射规则只影响既有演示数据，如需按真实业务调整可在此处修改。
-const NEW_CARD_TYPES = ['小卡', '中卡', '大卡', '定向卡', '全网卡', '粤港澳卡'];
+// 卡类别口径（2026-12-08 修订）：全网卡 / 定向卡 / 粤港澳三地卡。
+// 历史数据中的旧取值按 CARD_TYPE_MAP 迁移；卡大小（大/中/小卡）为独立维度，仍在 card_size 列。
+const NEW_CARD_TYPES = ['全网卡', '定向卡', '粤港澳三地卡'];
 
 // 新增的三类业务字典：运营状况、车辆类型、设备故障类型
 const NEW_DICT_SETS = {
@@ -179,20 +184,33 @@ const PERMISSIONS = [
   { key: 'workorder.cancel', label: '作废工单' },
   { key: 'workorder.accept', label: '验收工单' },
   { key: 'share', label: '分享到技术运维群' },
-  { key: 'sim.manage', label: 'SIM 卡采购与管理' },
-  { key: 'sim.issue', label: 'SIM 卡领用登记' },
+  { key: 'sim.stock', label: 'SIM 卡 · 在库' },
+  { key: 'sim.issued', label: 'SIM 卡 · 已领用' },
+  { key: 'sim.using', label: 'SIM 卡 · 使用中' },
+  { key: 'sim.used', label: 'SIM 卡 · 已使用' },
+  { key: 'sim.void', label: 'SIM 卡 · 已注销' },
+  { key: 'sim.issue', label: 'SIM 卡 · 登记领用' },
+  { key: 'sim.return', label: 'SIM 卡 · 确认回收' },
+  { key: 'sim.cancel', label: 'SIM 卡 · 注销登记' },
+  { key: 'sim.create', label: 'SIM 卡 · 单张入库' },
+  { key: 'sim.import', label: 'SIM 卡 · 批量导入' },
+  { key: 'sim.export', label: 'SIM 卡 · 导出' },
   { key: 'profile.manage', label: '车辆设备档案维护' },
   { key: 'stats.view', label: '统计报表' },
   { key: 'log.view', label: '操作日志' },
   { key: 'user.manage', label: '人员与权限管理' },
   { key: 'dict.manage', label: '字典维护' }
 ];
+// 旧卡类别 → 新三类的迁移映射（仅用于历史数据，不参与新录入校验）
 const CARD_TYPE_MAP = {
-  '小流量卡': '小卡',
-  '两地大流量卡': '大卡',
-  '其他': '中卡',
-  '全网卡': '全网卡',
-  '定向卡': '定向卡'
+  '小卡': '全网卡', '中卡': '全网卡', '大卡': '全网卡',
+  '小流量卡': '定向卡', '两地大流量卡': '粤港澳三地卡', '粤港澳卡': '粤港澳三地卡',
+  '其他': '全网卡', '全网卡': '全网卡', '定向卡': '定向卡'
+};
+// 卡状态 → 查看权限 key
+const SIM_STATUS_PERMISSION = {
+  '在库': 'sim.stock', '已领用': 'sim.issued', '使用中': 'sim.using',
+  '已使用': 'sim.used', '已注销': 'sim.void'
 };
 
 function columnExists(table, column) {
@@ -234,19 +252,40 @@ function migrate() {
   if (!columnExists('sim_cards', 'card_size')) {
     db.exec("ALTER TABLE sim_cards ADD COLUMN card_size TEXT NOT NULL DEFAULT ''");
   }
+  if (!columnExists('vehicle_profiles', 'remark')) {
+    db.exec("ALTER TABLE vehicle_profiles ADD COLUMN remark TEXT NOT NULL DEFAULT ''");
+  }
 
+  // 卡类别改为新三类：历史卡按映射迁移到新口径，字典只保留三类。
   for (const row of db.prepare("SELECT id, value FROM dicts WHERE type = 'card_type'").all()) {
     if (NEW_CARD_TYPES.includes(row.value)) continue;
-    const target = CARD_TYPE_MAP[row.value] || '中卡';
+    const target = CARD_TYPE_MAP[row.value] || '全网卡';
     const exists = db.prepare("SELECT id FROM dicts WHERE type = 'card_type' AND value = ?").get(target);
     db.prepare('UPDATE sim_cards SET card_type = ? WHERE card_type = ?').run(target, row.value);
     if (exists) db.prepare('DELETE FROM dicts WHERE id = ?').run(row.id);
     else db.prepare('UPDATE dicts SET value = ? WHERE id = ?').run(target, row.id);
   }
+  // 清理卡类别非新三类的残留（幂等：仅在存在旧值时执行）
+  const legacyCards = db.prepare(`SELECT id FROM sim_cards WHERE card_type NOT IN ('全网卡','定向卡','粤港澳三地卡')`).all();
+  if (legacyCards.length) {
+    db.prepare(`UPDATE sim_cards SET card_type = '全网卡' WHERE card_type NOT IN ('全网卡','定向卡','粤港澳三地卡')`).run();
+  }
   for (const value of NEW_CARD_TYPES) {
     if (!db.prepare("SELECT id FROM dicts WHERE type = 'card_type' AND value = ?").get(value)) {
       insert('dicts', { type: 'card_type', value });
     }
+  }
+  // 字典只保留三类：删除多余的卡类别字典项（若有）
+  db.prepare(`DELETE FROM dicts WHERE type = 'card_type' AND value NOT IN ('全网卡','定向卡','粤港澳三地卡')`).run();
+
+  // 卡类别口径调整后清理旧测试数据：一次性执行，解绑工单的 SIM 关联并清空 SIM 卡与日志。
+  // 通过 meta 标记保证幂等，不重复执行；如需再次清理可删除该标记。
+  if (!db.prepare("SELECT value FROM meta WHERE key = 'sim_test_data_cleared_20261208'").get()) {
+    db.exec('UPDATE workorders SET sim_id = NULL WHERE sim_id IS NOT NULL');
+    db.exec('DELETE FROM sim_logs');
+    db.exec('DELETE FROM sim_cards');
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)")
+      .run('sim_test_data_cleared_20261208', U.now());
   }
   for (const [type, values] of Object.entries(NEW_DICT_SETS)) {
     for (const value of values) {
@@ -339,7 +378,7 @@ function seed() {
       device_manufacturer: 'emin', device_model: 'V8-BSD', main_channels: '4 路',
       has_bsd: '是', screen_size: '10 寸', hdd_capacity: '256', storage_type: '固态',
       status: '已接收任务', feedback: '司机反馈：设备偶发误报，周三上午在场',
-      received_at: ts, sim_id: 8, created_by: 1, created_at: ts
+      received_at: ts, created_by: 1, created_at: ts
     },
     {
       code: `WO-${yPrefix}-0001`, order_date: yesterday, category: '新装', assignee_id: 3,
@@ -351,7 +390,7 @@ function seed() {
       device_manufacturer: '锐明技术', device_model: 'C6D', main_channels: '4 路',
       hdd_capacity: '1000', storage_type: '机械',
       status: '已完成', process_note: '已完成安装并联网测试，运行正常',
-      received_at: ts, completed_at: ts, sim_id: 9, created_by: 1, created_at: ts
+      received_at: ts, completed_at: ts, created_by: 1, created_at: ts
     },
     {
       code: `WO-${yPrefix}-0002`, order_date: yesterday, category: '维护', assignee_id: 3,
@@ -397,34 +436,11 @@ function seed() {
   insert('workorder_logs', { workorder_id: 2, action: '创建工单', actor_id: 1, detail: '指定工程师：李工', created_at: ts });
   insert('workorder_logs', { workorder_id: 3, action: '创建工单', actor_id: 1, detail: '指定工程师：李工', created_at: ts });
   insert('workorder_logs', { workorder_id: 3, action: '接收工单', actor_id: 2, detail: '已与司机沟通，确认上门', created_at: ts });
-  insert('workorder_logs', { workorder_id: 3, action: '使用 SIM 卡', actor_id: 2, detail: 'ICCID 后 4 位 0008', created_at: ts });
   insert('workorder_logs', { workorder_id: 4, action: '完成工单', actor_id: 3, detail: '安装调试完成', created_at: ts });
   insert('workorder_logs', { workorder_id: 5, action: '不需要上门', actor_id: 3, detail: '远程指导解决', created_at: ts });
 
-  for (let i = 1; i <= 10; i += 1) {
-    const iccid = `898600123456789${String(i).padStart(4, '0')}`;
-    const card = {
-      iccid,
-      imei: i <= 4 ? `86${String(10000000000000 + i)}` : null,
-      card_type: NEW_CARD_TYPES[(i - 1) % NEW_CARD_TYPES.length],
-      card_vendor: i % 2 ? '深圳市迅捷通信有限公司' : '广州恒信物联科技有限公司',
-      card_size: CARD_SIZES[(i - 1) % CARD_SIZES.length],
-      carrier: ['移动', '联通', '电信'][i % 3],
-      purchase_date: yesterday,
-      batch_no: 'BATCH-2026-001',
-      status: '在库',
-      created_at: ts
-    };
-    if (i === 6 || i === 7) Object.assign(card, { status: '已领用', holder_id: 2, issued_at: ts, issued_by: 1 });
-    if (i === 8) Object.assign(card, { status: '使用中', holder_id: 2, issued_at: ts, issued_by: 1, used_at: ts, workorder_id: 3 });
-    if (i === 9) Object.assign(card, { status: '已使用', holder_id: 3, issued_at: ts, issued_by: 1, used_at: ts, workorder_id: 4 });
-    if (i === 10) Object.assign(card, { status: '已注销', cancelled_at: ts, cancel_reason: '卡损坏，运营商已回收' });
-    insert('sim_cards', card);
-  }
-  insert('sim_logs', { sim_id: 8, action: '领用登记', actor_id: 1, detail: '领用给李工', created_at: ts });
-  insert('sim_logs', { sim_id: 8, action: '工单使用', actor_id: 2, detail: '关联工单 WO-' + prefix + '-0003', created_at: ts });
-
-  console.log('[db] 已写入演示种子数据');
+  // 卡类别口径调整后不再生成旧演示卡；SIM 卡数据由客服在页面按需采购入库。
+  console.log('[db] 已写入演示种子数据（SIM 卡测试数据已清空）');
 }
 
 tx(migrate);
@@ -434,5 +450,5 @@ if (db.prepare('SELECT COUNT(*) AS c FROM users').get().c === 0) {
 
 module.exports = {
   db, DB_DIR, tx, insert, NEW_CARD_TYPES, NEW_DICT_SETS,
-  WORKORDER_CATEGORIES, ASSIGNEE_KINDS, CARD_SIZES, PERMISSIONS
+  WORKORDER_CATEGORIES, ASSIGNEE_KINDS, CARD_SIZES, PERMISSIONS, SIM_STATUS_PERMISSION
 };

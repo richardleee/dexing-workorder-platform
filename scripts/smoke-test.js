@@ -89,8 +89,6 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     location: '深圳测试场',
     operating_status: '正常', vehicle_type: '渣土车',
     fault_types: ['主机故障', '盲区故障'],
-    onsite_check_desc: '冒烟测试：现场检查记录',
-    used_parts: '主机 x1',
     device_manufacturer: '测试厂家', device_model: 'T-100', main_channels: '8 路',
     has_bsd: '是', screen_size: '10 寸', hdd_capacity: '500', storage_type: '固态'
   };
@@ -147,16 +145,17 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     '两人同时领取仅一人成功（先到先得 / 服务端加锁）', `status=${c1.status},${c2.status}`);
   const winner = c1.status === 200 ? eng1 : eng2;
 
-  // 7. 接收工单（需要上门）：现场检查描述与使用配件为必填
-  const receiveMissing = await call('POST', `workorders/${woId}/receive`, { feedback: '缺少必填项' }, winner);
-  assert(receiveMissing.status === 400, '接收工单缺少现场检查描述 / 使用配件被拒绝');
+  // 7. 接收工单（需要上门）：现场检查描述与使用配件已移到完成阶段，接收仅需司机反馈
+  const receiveNoFeedback = await call('POST', `workorders/${woId}/receive`, {}, winner);
+  assert(receiveNoFeedback.status === 400, '接收工单缺少司机反馈被拒绝');
   const received = await call('POST', `workorders/${woId}/receive`, {
     feedback: '已联系司机，确认需要上门安装',
-    onsite_check_desc: '冒烟测试：现场检查主机与线路',
-    used_parts: '主机 x1、线束 x2',
     fault_types: ['主机故障', '录像通道故障']
   }, winner);
   assert(received.status === 200 && received.data.data.status === '已接收任务', '接收工单并写入司机反馈');
+  const receivedDetailCheck = await call('GET', `workorders/${woId}`, undefined, cs);
+  assert(receivedDetailCheck.data.data.onsite_check_desc === '',
+    '接收阶段不再写入现场检查描述（移至完成阶段）');
   const receivedDetail = await call('GET', `workorders/${woId}`, undefined, cs);
   assert(receivedDetail.data.data.faultTypeList.join('、') === '主机故障、录像通道故障',
     '技术接收时可更改设备故障类型', JSON.stringify(receivedDetail.data.data.faultTypeList));
@@ -183,9 +182,16 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const gone = await fetch(`${BASE}${photo.data.data.url}`);
   assert(gone.status === 404, '已删除照片文件不可再访问');
 
-  // 11. 完成工单 → SIM 自动置为已使用
-  const completed = await call('POST', `workorders/${woId}/complete`, { process_note: '安装调试完成' }, winner);
+  // 11. 完成工单 → SIM 自动置为已使用（现场检查描述与使用配件为必填）
+  const completeMissing = await call('POST', `workorders/${woId}/complete`, { process_note: '安装调试完成' }, winner);
+  assert(completeMissing.status === 400, '完成工单缺少现场检查描述 / 使用配件被拒绝');
+  const completed = await call('POST', `workorders/${woId}/complete`, {
+    onsite_check_desc: '冒烟测试：现场检查完成', used_parts: '配件若干', process_note: '安装调试完成'
+  }, winner);
   assert(completed.status === 200 && completed.data.data.status === '已完成', '完成工单');
+  const completedDetail = await call('GET', `workorders/${woId}`, undefined, cs);
+  assert(completedDetail.data.data.onsite_check_desc === '冒烟测试：现场检查完成'
+    && completedDetail.data.data.used_parts === '配件若干', '完成阶段填写的现场检查 / 配件已入库');
   const detail = await call('GET', `workorders/${woId}`, undefined, cs);
   assert(detail.data.data.sim && detail.data.data.sim.status === '已使用', '工单终结后 SIM 卡联动为「已使用」');
   assert(detail.data.data.logs.length >= 4 && detail.data.data.photos.length === 1, '操作时间轴与照片记录完整');
@@ -255,11 +261,12 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
 
   // 15b. SIM 卡新列、检索、卡商与新卡类别
   const metaCard = await call('GET', 'meta', undefined, cs);
-  const requiredCardTypes = ['小卡', '中卡', '大卡', '定向卡', '全网卡', '粤港澳卡'];
-  assert(requiredCardTypes.every((t) => metaCard.data.data.dicts.cardType.includes(t)), '卡类别字典为新六类');
+  const requiredCardTypes = ['全网卡', '定向卡', '粤港澳三地卡'];
+  assert(metaCard.data.data.dicts.cardType.length === 3
+    && requiredCardTypes.every((t) => metaCard.data.data.dicts.cardType.includes(t)), '卡类别字典为新三类');
   const vendorIccid = `898600${String(Date.now()).slice(-9)}7`;
   const vendorCard = await call('POST', 'simcards', {
-    iccid: vendorIccid, card_type: '粤港澳卡', card_vendor: '冒烟测试卡商有限公司',
+    iccid: vendorIccid, card_type: '粤港澳三地卡', card_vendor: '冒烟测试卡商有限公司',
     purchase_date: new Date().toISOString().slice(0, 10)
   }, cs);
   assert(vendorCard.status === 200, '单张入库支持卡商全称与新卡类别');
@@ -430,13 +437,13 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   }, cs);
   assert(badCat.status === 400, '非法工单类别被拒绝');
 
-  // 19b. 客户自行维护：工单直接关闭
+  // 19b. 客户自行维护：工单进入待处理，由客服处理后验收
   const selfWo = await call('POST', 'workorders', {
     category: '维护', enterprise: `客户自维${TAG}`, plate_no: '粤TEST007',
     device_type: '定位终端', requirement: '客户自行处理', assignee_target: 'self'
   }, cs);
   assert(selfWo.status === 200 && selfWo.data.data.assigneeKind === 'self'
-    && selfWo.data.data.status === '已关闭', '客户自行维护工单直接结束', JSON.stringify(selfWo.data));
+    && selfWo.data.data.status === '待处理', '客户自行维护工单进入待处理', JSON.stringify(selfWo.data));
 
   // 19c. 异地技术：备注必填
   const remoteNoNote = await call('POST', 'workorders', {
@@ -579,10 +586,94 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const shareLines = ['【德行工单】', '指定工程师:', `工单编号：${created.data.data.code}`,
     `类别：新装`, `企业：${enterpriseName}`, `车牌：粤TEST${TAG}`, '车辆类型：渣土车',
     '设备厂家：测试厂家', '设备型号：T-100', '主机路数：8 路',
-    '设备故障类型：主机故障、录像通道故障', '故障描述：', '维修地点：深圳测试场',
-    '联系方式：', '请技术运维同事跟进处理，完成后在平台回填结果！'
+    '设备故障类型：主机故障、录像通道故障', '运维需求：自动化冒烟测试：验证公共池派单与状态流转',
+    '维修地点：深圳测试场', '联系方式：', '请技术运维同事跟进处理，完成后在平台回填结果！'
   ];
   assert(shareLines.every((s) => shareText.includes(s)), '群派单文案符合新版模板格式', shareText);
+  assert(!shareText.includes('故障描述：'), '派单文案不再出现「故障描述」字样');
+
+  // 20. 本轮（2026-12-08）六项改动
+  // 20a. 车辆档案备注 + 导出
+  const remarkProfile = await call('POST', 'vehicle-profiles', {
+    plate_no: `粤RM${TAG}`, enterprise: '备注测试企业', remark: '停东区停车场 A 位'
+  }, cs);
+  assert(remarkProfile.status === 200, '车辆档案可保存备注');
+  const remarkLookup = await call('GET', `vehicle-profiles/lookup?plateNo=${encodeURIComponent(`粤RM${TAG}`)}`, undefined, cs);
+  assert(remarkLookup.data.data && remarkLookup.data.data.remark === '停东区停车场 A 位', '车辆档案备注可回读');
+  const profileCsv = await fetch(`${BASE}/api/vehicle-profiles/export`, { headers: { Authorization: `Bearer ${cs}` } });
+  const profileCsvText = await profileCsv.text();
+  assert(profileCsv.status === 200 && profileCsvText.includes('备注') && profileCsvText.includes('停东区停车场 A 位'),
+    '车辆档案 CSV 导出含备注列与数据');
+  const engExport = await fetch(`${BASE}/api/vehicle-profiles/export`, { headers: { Authorization: `Bearer ${eng1}` } });
+  assert(engExport.status === 403, '工程师无权导出车辆档案');
+
+  // 20b. 接收阶段不再强制现场检查/配件（已在 19 节验证）+ 完成阶段必填（已在 11 节验证）
+
+  // 20c. 异地 / 客户自行维护工单可由客服处理结束后验收
+  const remoteFinishWo = await call('POST', 'workorders', {
+    category: '维护', enterprise: `异地处理${TAG}`, plate_no: '粤TEST020',
+    device_type: '定位终端', requirement: '异地处理验证', assignee_target: 'remote',
+    remote_note: '佛山技术协助'
+  }, cs);
+  assert(remoteFinishWo.status === 200 && remoteFinishWo.data.data.status === '待处理', '异地工单创建为待处理状态');
+  const remoteId = remoteFinishWo.data.data.id;
+  const engSeeRemote = await call('GET', `workorders/${remoteId}`, undefined, eng1);
+  assert(engSeeRemote.status === 403, '异地工单不对普通工程师开放');
+  const finishMissing = await call('POST', `workorders/${remoteId}/staff-finish`, { process_note: '缺字段' }, cs);
+  assert(finishMissing.status === 400, '客服处理结束缺少现场检查/配件被拒绝');
+  const finishOk = await call('POST', `workorders/${remoteId}/staff-finish`, {
+    onsite_check_desc: '异地现场检查完成', used_parts: '配件 A x1'
+  }, cs);
+  assert(finishOk.status === 200 && finishOk.data.data.status === '已完成', '客服处理结束异地工单置为已完成');
+  const remoteAccept = await call('POST', 'workorders/accept', {
+    ids: [remoteId], accepted_at: `${new Date().toISOString().slice(0, 10)} 15:00`, acceptor: '张敏'
+  }, cs);
+  assert(remoteAccept.status === 200 && remoteAccept.data.data.accepted === 1, '客服处理结束后可正常验收');
+  const selfFinishWo = await call('POST', 'workorders', {
+    category: '维护', enterprise: `自维处理${TAG}`, plate_no: '粤TEST021',
+    device_type: '定位终端', requirement: '自维验证', assignee_target: 'self'
+  }, cs);
+  assert(selfFinishWo.status === 200 && selfFinishWo.data.data.status === '待处理', '客户自行维护工单创建为待处理状态');
+  const selfFinish = await call('POST', `workorders/${selfFinishWo.data.data.id}/staff-finish`, {
+    onsite_check_desc: '客户自行维护检查', used_parts: '无'
+  }, cs);
+  assert(selfFinish.status === 200 && selfFinish.data.data.status === '已完成', '客户自行维护工单可由客服处理结束');
+  const engFinish = await call('POST', `workorders/${remoteId}/staff-finish`, {
+    onsite_check_desc: 'x', used_parts: 'y'
+  }, eng1);
+  assert(engFinish.status === 403, '工程师无权执行客服处理结束');
+
+  // 20d. 卡类别三类与测试数据清理
+  const metaCard2 = (await call('GET', 'meta', undefined, cs)).data.data;
+  assert(metaCard2.dicts.cardType.length === 3
+    && metaCard2.dicts.cardType.every((t) => ['全网卡', '定向卡', '粤港澳三地卡'].includes(t)),
+  '卡类别字典仅新三类');
+  const legacyCard = await call('POST', 'simcards', {
+    iccid: `898600${String(Date.now()).slice(-9)}3`, card_type: '小卡',
+    purchase_date: new Date().toISOString().slice(0, 10)
+  }, cs);
+  assert(legacyCard.status === 400, '旧卡类别被拒绝');
+
+  // 20e. SIM 细分权限：分配部分权限后按权限控制
+  const simPermPhone = `135${String(Date.now()).slice(-8)}`;
+  const simPermUser = await call('POST', 'users', { phone: simPermPhone, name: 'SIM权限测试', role: '客服' }, admin);
+  const simPermUid = simPermUser.data.data && simPermUser.data.data.id;
+  if (simPermUid) {
+    await call('PATCH', `users/${simPermUid}/permissions`, { permissions: ['sim.stock', 'sim.issue'] }, admin);
+    const permLogin = await call('POST', 'auth/login', { phone: simPermPhone, password: simPermPhone.slice(-6) });
+    const permToken = permLogin.data.data ? permLogin.data.data.token : null;
+    const stockView = await call('GET', 'simcards?status=在库', undefined, permToken);
+    assert(stockView.status === 200, '有在库权限可查在库卡');
+    const usedView = await call('GET', 'simcards?status=已使用', undefined, permToken);
+    assert(usedView.status === 200 && usedView.data.data.list.length === 0, '无已使用权限则看不到已使用卡');
+    const noCreate = await call('POST', 'simcards', {
+      iccid: `898600${String(Date.now()).slice(-9)}2`, card_type: '全网卡',
+      purchase_date: new Date().toISOString().slice(0, 10)
+    }, permToken);
+    assert(noCreate.status === 403, '无单张入库权限的单张入库被拒绝');
+    const noExport = await fetch(`${BASE}/api/simcards/export`, { headers: { Authorization: `Bearer ${permToken}` } });
+    assert(noExport.status === 403, '无导出权限的 SIM 导出被拒绝');
+  }
 
   console.log(`\n=== 结果：${passed} 通过 / ${failed} 失败 ===\n`);
   process.exit(failed ? 1 : 0);

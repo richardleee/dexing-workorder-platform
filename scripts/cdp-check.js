@@ -139,14 +139,25 @@ async function waitFor(fn, timeout = 15000) {
     await goto('profiles');
     const profileText = await evaluate("document.querySelector('#page-container')?.innerText || ''");
     const profileRows = await evaluate("document.querySelectorAll('#page-container table.data tbody tr').length");
-    check('车辆设备档案页可正常渲染',
-      profileText.includes('车辆设备档案') && profileText.includes('批量导入'), `rows=${profileRows}`);
+    check('车辆设备档案页可正常渲染（备注列 / 导出按钮）',
+      profileText.includes('车辆设备档案') && profileText.includes('批量导入')
+      && profileText.includes('导出 CSV') && profileText.includes('备注'), `rows=${profileRows}`);
 
     await goto('permissions');
     const permText = await evaluate("document.querySelector('#page-container')?.innerText || ''");
     check('权限配置页显示权限清单与分配入口',
       permText.includes('权限项清单') && permText.includes('账号权限分配') && permText.includes('分配权限'),
       permText.slice(0, 140));
+    check('权限清单含 SIM 卡细分权限',
+      ['在库', '已领用', '使用中', '已使用', '已注销', '登记领用', '确认回收', '注销登记', '单张入库', '批量导入', '导出']
+        .every((s) => permText.includes(s)), permText.slice(0, 400));
+
+    await goto('workorders/1');
+    const finishBtn = await evaluate(`(() => {
+      const t = document.querySelector('#page-container')?.innerText || '';
+      return { hasShare: t.includes('分享到技术运维群') };
+    })()`);
+    check('工单详情页可正常渲染', finishBtn.hasShare, JSON.stringify(finishBtn));
 
     await goto('simcards');
     const simHead = await evaluate("document.querySelector('table.data thead')?.innerText || ''");
@@ -160,12 +171,18 @@ async function waitFor(fn, timeout = 15000) {
       await new Promise((r) => setTimeout(r, 150));
       const size = document.querySelector('#modal-root [name="card_size"]');
       const sizes = size ? Array.from(size.options).map((o) => o.value) : [];
+      const type = document.querySelector('#modal-root [name="card_type"]');
+      const types = type ? Array.from(type.options).map((o) => o.value) : [];
       document.querySelector('[data-action="modal-close"]')?.click();
-      return { hasCreateBtn: true, sizes };
+      return { hasCreateBtn: true, sizes, types };
     })()`);
     check('SIM 入库弹窗含卡大小（大卡 / 中卡 / 小卡）',
       cardSizeInfo.hasCreateBtn && ['大卡', '中卡', '小卡'].every((s) => cardSizeInfo.sizes.includes(s)),
       JSON.stringify(cardSizeInfo));
+    check('SIM 入库卡类别仅三类（全网卡 / 定向卡 / 粤港澳三地卡）',
+      cardSizeInfo.hasCreateBtn && cardSizeInfo.types.length === 3
+      && ['全网卡', '定向卡', '粤港澳三地卡'].every((s) => cardSizeInfo.types.includes(s)),
+      JSON.stringify(cardSizeInfo.types));
 
     await goto('logs');
     const logsText = await evaluate("document.querySelector('#page-container')?.innerText || ''");

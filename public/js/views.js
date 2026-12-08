@@ -317,8 +317,6 @@ window.Views = (function () {
       actionBar = `<form class="wo-actions" data-form="wo-feedback" data-id="${d.id}">
         <span class="wo-actions-label">沟通反馈</span>
         <textarea class="textarea input-sm" name="feedback" rows="2" placeholder="与司机沟通后填写了解到的情况" required>${E(d.feedback || '')}</textarea>
-        <textarea class="textarea input-sm" name="onsite_check_desc" rows="2" placeholder="运维人员现场检查描述（必填）" required>${E(d.onsite_check_desc || '')}</textarea>
-        <textarea class="textarea input-sm" name="used_parts" rows="2" placeholder="本次维护使用配件（必填）" required>${E(d.used_parts || '')}</textarea>
         <div style="flex:1 1 100%">${UI.checkboxes('设备故障类型（现场检修后可更改，选填）', 'fault_types', meta.dicts.faultType || FAULT_TYPES, d.faultTypeList || [], { compact: true })}</div>
         <input class="input input-sm" name="fault_other_remark" placeholder="其他故障备注（选「其他」时必填）" value="${E(d.fault_other_remark || '')}">
         <button type="button" class="btn btn-outline btn-sm" data-action="voice-input" data-target="feedback">🎤 语音</button>
@@ -335,11 +333,14 @@ window.Views = (function () {
           : `<input class="input input-sm sim-last4" id="sim-last4" maxlength="4" inputmode="numeric" placeholder="ICCID 后 4 位">
              <button class="btn btn-primary btn-sm" data-action="use-sim" data-id="${d.id}">使用</button>
              <span class="help-text slim">可用 ${meta.mySims.length} 张</span>`}
-        <span class="wo-actions-label">完成</span>
-        <form class="wo-complete-form" data-form="wo-complete" data-id="${d.id}">
-          <input class="input input-sm" name="process_note" placeholder="处理说明（选填）">
-          <button type="submit" class="btn btn-primary btn-sm">确认完成工单</button>
-        </form>
+        <div class="wo-complete-wrap">
+          <span class="wo-actions-label">完成</span>
+          <form class="wo-complete-form" data-form="wo-complete" data-id="${d.id}">
+            <textarea class="textarea input-sm" name="onsite_check_desc" rows="2" placeholder="运维人员现场检查描述（必填）" required>${E(d.onsite_check_desc || '')}</textarea>
+            <textarea class="textarea input-sm" name="used_parts" rows="2" placeholder="本次维护使用配件（必填）" required>${E(d.used_parts || '')}</textarea>
+            <button type="submit" class="btn btn-primary btn-sm">确认完成工单</button>
+          </form>
+        </div>
         <div id="sim-candidates" class="candidate-list"></div>
       </div>`;
     } else if (isEng && !canAct) {
@@ -374,6 +375,8 @@ window.Views = (function () {
       <div class="btn-row"><button class="btn btn-outline btn-sm" data-action="nav" data-route="workorders">返回列表</button>
         ${isStaff ? `<button class="btn btn-outline btn-sm" data-action="share-wo" data-id="${d.id}">分享到技术运维群</button>` : ''}
         ${isStaff && canAct ? `<button class="btn btn-outline btn-sm" data-action="edit-wo" data-id="${d.id}">修改工单</button>` : ''}
+        ${isStaff && d.status === '待处理' && ['self', 'remote'].includes(d.assignee_kind)
+          ? `<button class="btn btn-primary btn-sm" data-action="staff-finish" data-id="${d.id}">处理结束</button>` : ''}
         ${isStaff && !['已完成', '已取消', '已验收'].includes(d.status) ? `<button class="btn btn-danger btn-sm" data-action="cancel-wo" data-id="${d.id}">作废工单</button>` : ''}
         ${isStaff && ['已完成', '已关闭'].includes(d.status) ? `<button class="btn btn-primary btn-sm" data-action="accept-wo" data-id="${d.id}">验收完成</button>` : ''}
       </div>
@@ -424,7 +427,6 @@ window.Views = (function () {
           <h4>沟通与处理</h4>
           <div class="kv-grid kv-3">
             ${kv('司机反馈', E(d.feedback || '尚未填写'))}
-            ${kv('处理说明', E(d.process_note || '尚未填写'))}
             ${d.cancel_reason ? kv('作废原因', E(d.cancel_reason)) : kv('作废 / 取消时间', UI.dt(d.cancelled_at))}
           </div>
         </section>
@@ -449,17 +451,22 @@ window.Views = (function () {
     const f = state.filters.sim;
     const isStaff = ['客服', '系统管理员'].includes(meta.user.role);
     const isEng = meta.user.role === '安装工程师';
+    const isAdmin = meta.user.role === '系统管理员';
+    const perms = meta.myPermissions || [];
+    const hp = (key) => isAdmin || perms.includes(key);
+    const statusPerm = meta.simStatusPermissions || {};
+    const visibleTabs = simTabs.filter((t) => !t.key || isAdmin || isEng || hp(statusPerm[t.key]));
     const selectable = isStaff;
     return `<div class="page-head">
       <div><h2>SIM 卡管理</h2><p>采购入库、领用、使用、回收、注销全流程台账</p></div>
       <div class="btn-row">
-        ${isStaff ? `<button class="btn btn-outline" data-action="export-sim">导出 CSV</button>
-          <button class="btn btn-outline" data-action="sim-import">批量导入</button>
-          <button class="btn btn-primary" data-action="sim-create">+ 单张入库</button>` : ''}
+        ${isStaff && hp('sim.export') ? '<button class="btn btn-outline" data-action="export-sim">导出 CSV</button>' : ''}
+        ${isStaff && hp('sim.import') ? '<button class="btn btn-outline" data-action="sim-import">批量导入</button>' : ''}
+        ${isStaff && hp('sim.create') ? '<button class="btn btn-primary" data-action="sim-create">+ 单张入库</button>' : ''}
         ${isEng ? '<button class="btn btn-primary" data-action="sim-return">交回未使用卡</button>' : ''}
       </div>
     </div>
-    <div class="tabs">${simTabs.map((t) => `<button class="tab ${f.tab === t.key ? 'active' : ''}" data-action="sim-tab" data-tab="${E(t.key)}">${E(t.label)}</button>`).join('')}</div>
+    <div class="tabs">${visibleTabs.map((t) => `<button class="tab ${f.tab === t.key ? 'active' : ''}" data-action="sim-tab" data-tab="${E(t.key)}">${E(t.label)}</button>`).join('')}</div>
     <form class="card filter-bar" data-form="sim-filter">
       <div class="filter-item">${UI.field('关键词', 'keyword', { value: f.keyword, placeholder: 'ICCID / 卡号 / 企业 / 车牌' })}</div>
       <div class="filter-item">${UI.field('企业名称', 'enterprise', { value: f.enterprise, placeholder: '企业名称' })}</div>
@@ -472,9 +479,9 @@ window.Views = (function () {
       ${selectable ? `<div class="bulk-bar">
         <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" class="checkbox" data-action="sim-select-all">全选本页</label>
         <span>已选 <b id="sim-selected-count">0</b> 张</span><span class="spacer"></span>
-        <button class="btn btn-outline btn-sm" data-action="sim-issue">登记领用</button>
-        <button class="btn btn-outline btn-sm" data-action="sim-confirm-return">确认回收</button>
-        <button class="btn btn-danger btn-sm" data-action="sim-cancel">注销登记</button>
+        ${hp('sim.issue') ? '<button class="btn btn-outline btn-sm" data-action="sim-issue">登记领用</button>' : ''}
+        ${hp('sim.return') ? '<button class="btn btn-outline btn-sm" data-action="sim-confirm-return">确认回收</button>' : ''}
+        ${hp('sim.cancel') ? '<button class="btn btn-danger btn-sm" data-action="sim-cancel">注销登记</button>' : ''}
       </div>` : ''}
       <div class="table-wrap">${data.list.length ? `<table class="data"><thead><tr>
         ${selectable ? '<th class="cell-check" style="width:36px"></th>' : ''}
@@ -495,7 +502,7 @@ window.Views = (function () {
         <td data-label="关联工单" class="mono">${E(r.workorder_code || '—')}</td>
         <td data-label="采购 / 批次">${E(r.purchase_date)}<div class="cell-sub">${E(r.batch_no || '—')}</div></td>
         <td class="actions">
-          ${isStaff && r.status !== '已注销' && r.status !== '使用中' ? `<button class="btn btn-outline btn-sm" data-action="sim-cancel-one" data-id="${r.id}">注销</button>` : ''}
+          ${isStaff && hp('sim.cancel') && r.status !== '已注销' && r.status !== '使用中' ? `<button class="btn btn-outline btn-sm" data-action="sim-cancel-one" data-id="${r.id}">注销</button>` : ''}
           ${isEng && r.status === '已领用' && r.holder_id === meta.user.id ? `<button class="btn btn-outline btn-sm" data-action="sim-return-one" data-id="${r.id}">交回</button>` : ''}
         </td>
       </tr>`).join('')}</tbody></table>` : UI.empty('没有符合条件的 SIM 卡')}</div>
@@ -617,7 +624,8 @@ window.Views = (function () {
     return `<div class="page-head compact-head">
       <div><h2>车辆设备档案</h2><p>按车牌维护车辆与设备信息，录入工单时输入已有车牌可自动带出，无需重复填写</p></div>
       <div class="btn-row">
-        ${isStaff ? `<button class="btn btn-outline btn-sm" data-action="profile-import">批量导入</button>
+        ${isStaff ? `<button class="btn btn-outline btn-sm" data-action="profile-export">导出 CSV</button>
+          <button class="btn btn-outline btn-sm" data-action="profile-import">批量导入</button>
           <button class="btn btn-primary btn-sm" data-action="profile-create">+ 新增档案</button>` : ''}
       </div>
     </div>
@@ -630,7 +638,7 @@ window.Views = (function () {
       </form>
       <div class="table-wrap">${data.list.length ? `<table class="data table-compact"><thead><tr>
         <th>车牌号码</th><th>企业 / 运营状况</th><th>车辆类型</th><th>设备类别 / 型号</th>
-        <th>厂家 / 路数</th><th>BSD / 显示屏</th><th>硬盘 / 存储</th><th>更新时间</th>
+        <th>厂家 / 路数</th><th>BSD / 显示屏</th><th>硬盘 / 存储</th><th>备注</th><th>更新时间</th>
         ${isStaff ? '<th>操作</th>' : ''}
       </tr></thead><tbody>${data.list.map((p) => `<tr>
         <td data-label="车牌号码" class="mono cell-title">${E(p.plate_no)}</td>
@@ -640,6 +648,7 @@ window.Views = (function () {
         <td data-label="厂家 / 路数">${E(p.device_manufacturer || '—')}<div class="cell-sub">${E(p.main_channels || '—')}</div></td>
         <td data-label="BSD / 显示屏">${E(p.has_bsd || '—')}<div class="cell-sub">${E(p.screen_size || '—')}</div></td>
         <td data-label="硬盘 / 存储">${p.hdd_capacity ? `${E(p.hdd_capacity)}G` : '—'}<div class="cell-sub">${E(p.storage_type || '—')}</div></td>
+        <td data-label="备注">${E(UI.truncate(p.remark || '—', 12))}</td>
         <td data-label="更新时间" class="muted">${UI.dt(p.updated_at)}</td>
         ${isStaff ? `<td class="actions">
           <button class="btn btn-outline btn-sm" data-action="profile-edit" data-id="${p.id}">编辑</button>
@@ -822,6 +831,13 @@ window.Views = (function () {
       <div class="field"><span class="field-label">派单文案</span>
         <textarea class="textarea" id="share-text" rows="14" readonly>${E(share.text)}</textarea></div>
       <div class="btn-row"><button type="button" class="btn btn-primary" data-action="copy-share">复制文案</button></div>`,
+    staffFinish: (wo) => `<form data-form="staff-finish" data-id="${wo.id}" class="form-grid">
+      <div class="span-2 notice">该工单派单方式为「${wo.assignee_kind === 'self' ? '客户自行维护' : '异地技术'}」。请填写处理结果后结束工单，结束后由客服验收。</div>
+      ${UI.field('运维人员现场检查描述', 'onsite_check_desc', { rows: 3, span: 2, required: true, value: wo.onsite_check_desc || '', placeholder: '现场检查情况（必填）' })}
+      ${UI.field('本次维护使用配件', 'used_parts', { rows: 2, span: 2, required: true, value: wo.used_parts || '', placeholder: '本次使用的配件（必填）' })}
+      ${UI.field('处理说明（选填）', 'process_note', { rows: 2, span: 2, value: '', placeholder: '补充说明' })}
+      <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">处理结束</button></div>
+    </form>`,
     acceptWo: (ctx) => {
       const n = ctx.ids ? ctx.ids.length : 1;
       return `<form data-form="wo-accept" class="form-grid">
@@ -850,13 +866,14 @@ window.Views = (function () {
         ${UI.field('显示屏尺寸', 'screen_size', { value: faultFree(row.screen_size), placeholder: '如 7 寸' })}
         ${UI.field('硬盘容量（G）', 'hdd_capacity', { value: faultFree(row.hdd_capacity), placeholder: '如 500', attrs: 'inputmode="numeric"' })}
         ${UI.field('存储类型', 'storage_type', { options: STORAGE_TYPES, value: faultFree(row.storage_type), placeholder: '请选择' })}
+        ${UI.field('备注', 'remark', { rows: 2, span: 2, value: faultFree(row.remark), placeholder: '选填，如安装位置、特殊注意事项' })}
         <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存档案</button></div>
       </form>`;
     },
-    profileImport: () => `<div class="notice">每行一辆车，逗号或制表符分隔，列顺序：<b>车牌, 企业, 运营状况, 车辆类型, 设备类别, 设备厂家, 设备型号, 主机路数, BSD, 显示屏, 硬盘容量, 存储类型</b>。仅车牌必填；同车牌重复导入会覆盖更新。</div>
+    profileImport: () => `<div class="notice">每行一辆车，逗号或制表符分隔，列顺序：<b>车牌, 企业, 运营状况, 车辆类型, 设备类别, 设备厂家, 设备型号, 主机路数, BSD, 显示屏, 硬盘容量, 存储类型, 备注</b>。仅车牌必填；备注选填；同车牌重复导入会覆盖更新。</div>
       <form data-form="profile-import">
         <div class="field"><span class="field-label">批量数据<span class="req">*</span></span>
-          <textarea class="textarea" name="text" rows="9" placeholder="粤BD12345,侨城,正常,客运,录像机,有为,K5-P,8路,是,7寸,500,固态&#10;粤B54321,某某物流,正常,普货,录像机,海康,DS-7808,8路,否,10寸,1000,机械" required></textarea></div>
+          <textarea class="textarea" name="text" rows="9" placeholder="粤BD12345,侨城,正常,客运,录像机,有为,K5-P,8路,是,7寸,500,固态,停东区停车场&#10;粤B54321,某某物流,正常,普货,录像机,海康,DS-7808,8路,否,10寸,1000,机械," required></textarea></div>
         <button type="submit" class="btn btn-primary">解析并导入</button>
       </form>`,
     permEdit: (target, catalog) => {

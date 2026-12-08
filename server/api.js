@@ -10,7 +10,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {
   db, DB_DIR, tx, insert,
-  WORKORDER_CATEGORIES, ASSIGNEE_KINDS, CARD_SIZES, PERMISSIONS
+  WORKORDER_CATEGORIES, ASSIGNEE_KINDS, CARD_SIZES, PERMISSIONS, SIM_STATUS_PERMISSION
 } = require('./db');
 const U = require('./util');
 
@@ -202,10 +202,14 @@ function isStaff(user) { return user.role === '客服' || user.role === '系统�
 
 // 角色默认权限 + 管理员分配：一旦管理员为账号显式分配过权限，则完全按分配清单生效
 // （覆盖角色默认，支持增减）；未分配过的账号使用角色默认权限。系统管理员始终拥有全部权限。
+const ALL_SIM_PERMISSIONS = [
+  'sim.stock', 'sim.issued', 'sim.using', 'sim.used', 'sim.void',
+  'sim.issue', 'sim.return', 'sim.cancel', 'sim.create', 'sim.import', 'sim.export'
+];
 const ROLE_DEFAULT_PERMISSIONS = {
   '客服': [
     'workorder.create', 'workorder.edit', 'workorder.cancel', 'workorder.accept',
-    'share', 'sim.manage', 'sim.issue', 'profile.manage', 'stats.view', 'log.view'
+    'share', ...ALL_SIM_PERMISSIONS, 'profile.manage', 'stats.view', 'log.view'
   ],
   '安装工程师': ['log.view'],
   '系统管理员': PERMISSIONS.map((p) => p.key)
@@ -434,7 +438,8 @@ function createWorkorder(user, body) {
   } else {
     assigneeId = null;
   }
-  const initialStatus = assigneeKind === 'self' ? '已关闭' : '待处理';
+  // 客户自行维护 / 异地技术工单同样先进入待处理，由客服补充处理结果后结束并验收
+  const initialStatus = '待处理';
 
   const extra = extraFieldSets(body);
   return tx(() => {
@@ -456,8 +461,8 @@ function createWorkorder(user, body) {
       location: body.location ? String(body.location).trim() : null,
       remark: body.remark ? String(body.remark).trim() : null,
       status: initialStatus,
-      closed_at: initialStatus === '已关闭' ? U.now() : null,
-      process_note: assigneeKind === 'self' ? '客户自行维护，工单直接结束' : null,
+      closed_at: null,
+      process_note: null,
       created_by: user.id,
       created_at: U.now()
     };
@@ -466,7 +471,7 @@ function createWorkorder(user, body) {
     const id = Number(result.lastInsertRowid);
     const assigneeLabel = assigneeKind === 'engineer'
       ? `指定工程师：${db.prepare('SELECT name FROM users WHERE id = ?').get(assigneeId).name}`
-      : assigneeKind === 'self' ? '客户自行维护，工单直接结束'
+      : assigneeKind === 'self' ? '客户自行维护，待客服补充处理结果后结束'
         : assigneeKind === 'remote' ? `异地技术：${remoteNote}`
           : '未指定工程师，进入公共待处理池';
     const detail = [assigneeLabel];
@@ -575,31 +580,48 @@ function receiveWorkorder(user, wo, body) {
   assertMine(user, wo);
   if (wo.status !== '待处理') bad(`仅「待处理」工单可接收，当前为「${wo.status}」`);
   if (U.missing(body, ['feedback']).length) bad('请填写与司机沟通后的反馈');
-  // 现场检查描述与本次维护使用配件为技术接收时的必填项；常规维护不强制 SIM 卡
-  if (U.missing(body, ['onsite_check_desc', 'used_parts']).length) {
-    bad('接收工单时必须填写「运维人员现场检查描述」和「本次维护使用配件」');
-  }
+  // 现场检查描述与本次维护使用配件已移到「处理 / 完成」阶段填写，接收时不再要求。
   // 技术现场检修后可更改设备故障类型（选填，客服已选时也可覆盖）
   const extraInput = {};
   if (body.fault_types !== undefined) extraInput.fault_types = body.fault_types;
   if (body.fault_other_remark !== undefined) extraInput.fault_other_remark = body.fault_other_remark;
   const extra = extraFieldSets(extraInput, wo);
   return tx(() => {
-    const sets = [
-      "status = '已接收任务'", 'feedback = ?',
-      'onsite_check_desc = ?', 'used_parts = ?', 'received_at = ?'
-    ];
-    const args = [
-      String(body.feedback).trim(), String(body.onsite_check_desc).trim(),
-      String(body.used_parts).trim(), U.now()
-    ];
+    const sets = ["status = '已接收任务'", 'feedback = ?', 'received_at = ?'];
+    const args = [String(body.feedback).trim(), U.now()];
     sets.push(...extra.sets);
     args.push(...extra.args);
     db.prepare(`UPDATE workorders SET ${sets.join(', ')} WHERE id = ? AND status = '待处理'`)
       .run(...args, wo.id);
     woLog(wo.id, '接收工单', user.id,
-      `确认需要上门；现场检查与使用配件已填写${extra.changed.length ? `；更改：${extra.changed.join('、')}` : ''}（常规维护不强制 SIM 卡）`);
+      `确认需要上门${extra.changed.length ? `；更改：${extra.changed.join('、')}` : ''}（常规维护不强制 SIM 卡）`);
     return { id: wo.id, status: '已接收任务' };
+  });
+}
+
+/** 客服处理结束：针对「客户自行维护 / 异地技术」这类无工程师上门的工单。
+ *  由客服填写现场检查描述与使用配件后直接结束为「已完成」，随后可走验收。 */
+function staffFinishWorkorder(user, wo, body) {
+  requirePermission(user, 'workorder.edit');
+  if (!isStaff(user)) forbidden('仅客服或管理员可处理该类工单');
+  if (!['self', 'remote'].includes(wo.assignee_kind)) {
+    bad('仅「客户自行维护 / 异地技术」工单可由客服处理结束');
+  }
+  if (wo.status !== '待处理') bad(`仅「待处理」工单可处理结束，当前为「${wo.status}」`);
+  if (U.missing(body, ['onsite_check_desc', 'used_parts']).length) {
+    bad('处理结束必须填写「运维人员现场检查描述」和「本次维护使用配件」');
+  }
+  return tx(() => {
+    const mode = wo.assignee_kind === 'self' ? '客户自行维护' : `异地技术${wo.remote_note ? `（${wo.remote_note}）` : ''}`;
+    db.prepare(`UPDATE workorders SET status = '已完成', completed_at = ?, process_note = ?,
+      onsite_check_desc = ?, used_parts = ?, feedback = COALESCE(feedback, ?)
+      WHERE id = ? AND status = '待处理'`)
+      .run(U.now(), body.process_note ? String(body.process_note).trim() : `${mode}，客服登记处理结果`,
+        String(body.onsite_check_desc).trim(), String(body.used_parts).trim(),
+        body.feedback ? String(body.feedback).trim() : '客服登记处理结果', wo.id);
+    woLog(wo.id, '客服处理结束', user.id,
+      `${mode}；现场检查与使用配件已填写，状态置为已完成，待验收`);
+    return { id: wo.id, status: '已完成' };
   });
 }
 
@@ -663,10 +685,16 @@ function completeWorkorder(user, wo, body) {
   if (wo.status !== '已接收任务') bad(`仅「已接收任务」工单可完成，当前为「${wo.status}」`);
   const photoCount = db.prepare('SELECT COUNT(*) AS c FROM photos WHERE workorder_id = ?').get(wo.id).c;
   if (photoCount < 1) bad('请先上传至少 1 张现场照片再完成工单');
+  // 处理阶段填写现场检查描述与使用配件（原「处理说明」输入位改为这两个字段，必填）
+  if (U.missing(body, ['onsite_check_desc', 'used_parts']).length) {
+    bad('完成工单时必须填写「运维人员现场检查描述」和「本次维护使用配件」');
+  }
   return tx(() => {
-    db.prepare(`UPDATE workorders SET status = '已完成', completed_at = ?, process_note = ? WHERE id = ? AND status = '已接收任务'`)
-      .run(U.now(), body.process_note ? String(body.process_note).trim() : '现场处理完成', wo.id);
-    woLog(wo.id, '完成工单', user.id, `上传照片 ${photoCount} 张，任务完成`);
+    db.prepare(`UPDATE workorders SET status = '已完成', completed_at = ?, process_note = ?,
+      onsite_check_desc = ?, used_parts = ? WHERE id = ? AND status = '已接收任务'`)
+      .run(U.now(), body.process_note ? String(body.process_note).trim() : '现场处理完成',
+        String(body.onsite_check_desc).trim(), String(body.used_parts).trim(), wo.id);
+    woLog(wo.id, '完成工单', user.id, `上传照片 ${photoCount} 张，现场检查与使用配件已填写，任务完成`);
     finishSimCard(wo, user.id, '工单完成');
     return { id: wo.id, status: '已完成' };
   });
@@ -749,7 +777,7 @@ function buildShareText(wo) {
         ? ((db.prepare('SELECT name FROM users WHERE id = ?').get(wo.assignee_id) || {}).name || '—')
         : '公共待处理池';
   const contact = `${wo.customer_contact || wo.driver_name || '—'} / ${wo.driver_phone || '—'}`;
-  const faultDesc = wo.onsite_check_desc || wo.feedback || wo.process_note || '';
+  const requirement = wo.requirement || '—';
   return [
     '【德行工单】',
     `指定工程师:${assigneeName}`,
@@ -762,7 +790,7 @@ function buildShareText(wo) {
     `设备型号：${wo.device_model || '—'}`,
     `主机路数：${wo.main_channels || '—'}`,
     `设备故障类型：${faults.length ? faults.join('、') : '—'}`,
-    `故障描述：${faultDesc || '—'}`,
+    `运维需求：${requirement}`,
     `维修地点：${wo.location || '—'}`,
     `联系方式：${contact}`,
     '请技术运维同事跟进处理，完成后在平台回填结果！'
@@ -857,7 +885,7 @@ function releaseSimFromWorkorder(user, wo) {
 const PROFILE_FIELDS = [
   'enterprise', 'operating_status', 'vehicle_type', 'device_type',
   'device_manufacturer', 'device_model', 'main_channels',
-  'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type'
+  'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type', 'remark'
 ];
 
 function listVehicleProfiles(url) {
@@ -876,6 +904,21 @@ function listVehicleProfiles(url) {
   const rows = db.prepare(`SELECT * FROM vehicle_profiles ${sql} ORDER BY id DESC`).all(...args);
   const { page, pageSize } = U.pageParams(url);
   return U.paginate(rows, page, pageSize);
+}
+
+function exportVehicleProfiles(user, res, url) {
+  requirePermission(user, 'profile.manage');
+  const rows = db.prepare('SELECT * FROM vehicle_profiles ORDER BY id DESC').all();
+  const headers = [
+    { key: 'plate_no', label: '车牌号码' }, { key: 'enterprise', label: '企业名称' },
+    { key: 'operating_status', label: '运营状况' }, { key: 'vehicle_type', label: '车辆类型' },
+    { key: 'device_type', label: '设备类别' }, { key: 'device_manufacturer', label: '设备厂家' },
+    { key: 'device_model', label: '设备型号' }, { key: 'main_channels', label: '主机路数' },
+    { key: 'has_bsd', label: 'BSD 盲区' }, { key: 'screen_size', label: '显示屏尺寸' },
+    { key: 'hdd_capacity', label: '硬盘容量(G)' }, { key: 'storage_type', label: '存储类型' },
+    { key: 'remark', label: '备注' }, { key: 'updated_at', label: '更新时间' }
+  ];
+  U.sendCsv(res, `车辆设备档案_${U.dateInCn()}.csv`, U.toCsv(headers, rows));
 }
 
 function lookupProfile(plateNo) {
@@ -974,8 +1017,25 @@ function listSimCards(user, url, withPaging = true) {
   const clauses = [];
   const args = [];
   if (isEngineer(user)) { clauses.push('s.holder_id = ?'); args.push(user.id); }
+  // 客服按细分状态权限过滤可见卡；系统管理员与工程师（仅本人）不受状态权限限制
   const status = q.get('status');
-  if (status) { clauses.push('s.status = ?'); args.push(status); }
+  if (isStaff(user) && user.role !== '系统管理员') {
+    const allowed = Object.entries(SIM_STATUS_PERMISSION)
+      .filter(([, perm]) => can(user, perm)).map(([s]) => s);
+    if (status) {
+      if (!allowed.includes(status)) {
+        // 无该状态查看权限：返回空结果集
+        clauses.push('1 = 0');
+      } else {
+        clauses.push('s.status = ?'); args.push(status);
+      }
+    } else if (allowed.length < Object.keys(SIM_STATUS_PERMISSION).length) {
+      if (!allowed.length) clauses.push('1 = 0');
+      else { clauses.push(`s.status IN (${allowed.map(() => '?').join(',')})`); args.push(...allowed); }
+    }
+  } else if (status) {
+    clauses.push('s.status = ?'); args.push(status);
+  }
   const cardType = q.get('cardType');
   if (cardType) { clauses.push('s.card_type = ?'); args.push(cardType); }
   const holderId = q.get('holderId');
@@ -1007,7 +1067,7 @@ function listSimCards(user, url, withPaging = true) {
 }
 
 function exportSimCards(user, res, url) {
-  requireRole(user, ['客服', '系统管理员']);
+  requirePermission(user, 'sim.export');
   const rows = listSimCards(user, url, false);
   const headers = [
     { key: 'iccid', label: 'ICCID' }, { key: 'imei', label: '关联设备IMEI' },
@@ -1029,6 +1089,9 @@ function normalizeCard(raw, index) {
   if (!/^\d{6,22}$/.test(iccid)) bad(`第 ${index + 1} 张卡的 ICCID 不合法（应为 6~22 位数字）`);
   const cardType = String(raw.card_type || raw.cardType || '').trim();
   if (!cardType) bad(`第 ${index + 1} 张卡缺少卡类别`);
+  if (!dictValues('card_type').includes(cardType)) {
+    bad(`第 ${index + 1} 张卡的卡类别「${cardType}」不在可选范围内（${dictValues('card_type').join(' / ')}）`);
+  }
   const purchaseDate = raw.purchase_date || U.dateInCn();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate)) bad(`第 ${index + 1} 张卡的采购日期格式不正确`);
   return {
@@ -1049,7 +1112,7 @@ function normalizeCard(raw, index) {
 }
 
 function createSimCard(user, body) {
-  requireRole(user, ['客服', '系统管理员']);
+  requirePermission(user, 'sim.create');
   const card = normalizeCard(body, 0);
   if (db.prepare('SELECT id FROM sim_cards WHERE iccid = ?').get(card.iccid)) bad('该 ICCID 已存在，请勿重复录入');
   return tx(() => {
@@ -1060,7 +1123,7 @@ function createSimCard(user, body) {
 }
 
 function importSimCards(user, body) {
-  requireRole(user, ['客服', '系统管理员']);
+  requirePermission(user, 'sim.import');
   const list = Array.isArray(body.cards) ? body.cards : [];
   if (!list.length) bad('请提供至少一张 SIM 卡');
   if (list.length > 500) bad('单次最多导入 500 张');
@@ -1086,7 +1149,7 @@ function importSimCards(user, body) {
 }
 
 function issueSimCards(user, body) {
-  requireRole(user, ['客服', '系统管理员']);
+  requirePermission(user, 'sim.issue');
   const ids = (body.ids || []).map(Number).filter(Boolean);
   if (!ids.length) bad('请选择要领用的 SIM 卡');
   const holderId = Number(body.holderId);
@@ -1122,7 +1185,7 @@ function returnSimCards(user, body) {
 }
 
 function confirmReturnSimCards(user, body) {
-  requireRole(user, ['客服', '系统管理员']);
+  requirePermission(user, 'sim.return');
   const ids = (body.ids || []).map(Number).filter(Boolean);
   if (!ids.length) bad('请选择要确认回收的 SIM 卡');
   return tx(() => {
@@ -1138,7 +1201,7 @@ function confirmReturnSimCards(user, body) {
 }
 
 function cancelSimCard(user, body) {
-  requireRole(user, ['客服', '系统管理员']);
+  requirePermission(user, 'sim.cancel');
   const id = Number(body.id);
   if (!id) bad('请选择要注销的 SIM 卡');
   const card = getSim(id);
@@ -1352,6 +1415,7 @@ function getMeta(user) {
     cardSizes: CARD_SIZES,
     permissions: PERMISSIONS,
     myPermissions: userPermissions(user),
+    simStatusPermissions: SIM_STATUS_PERMISSION,
     mySims: isEngineer(user) ? myAvailableSims(user) : []
   };
 }
@@ -1551,6 +1615,7 @@ async function handleApi(req, res, url) {
       if (method === 'GET' && parts[1] === 'lookup') {
         return U.ok(res, lookupProfile(url.searchParams.get('plateNo')));
       }
+      if (method === 'GET' && parts[1] === 'export') return exportVehicleProfiles(user, res, url);
       if (method === 'GET' && !parts[1]) return U.ok(res, listVehicleProfiles(url));
       if (method === 'POST' && parts[1] === 'import') {
         return U.ok(res, importProfiles(user, await U.readBody(req)));
@@ -1590,6 +1655,7 @@ async function handleApi(req, res, url) {
         if (action === 'close') return U.ok(res, closeWorkorder(user, wo, body));
         if (action === 'cancel') return U.ok(res, cancelWorkorder(user, wo, body));
         if (action === 'complete') return U.ok(res, completeWorkorder(user, wo, body));
+        if (action === 'staff-finish') return U.ok(res, staffFinishWorkorder(user, wo, body));
         if (action === 'photos') return U.ok(res, addPhoto(user, wo, body));
         if (action === 'share') return U.ok(res, await shareWorkorder(user, wo));
         if (action === 'use-sim') return U.ok(res, useSimOnWorkorder(user, wo, body));
