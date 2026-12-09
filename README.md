@@ -1,8 +1,8 @@
 # 德行工单管理平台
 
-依据《工单管理系统 PRD V1.2》实现的全栈可运行系统，覆盖设备新装 / 维护工单闭环与 SIM 卡全生命周期管理。前端为原生 HTML / CSS / JavaScript（零构建），后端为 Node.js 原生 HTTP + 内置 SQLite，整体零 npm 依赖，一个容器即可运行。
+依据《工单管理系统 PRD V2.0》实现的全栈可运行系统，覆盖设备新装 / 维护 / 拆机 / 移机工单闭环、车辆设备档案、可配置权限、验收与客服处理结束，以及 SIM 卡全生命周期管理。前端为原生 HTML / CSS / JavaScript（零构建），后端为 Node.js 原生 HTTP + 内置 SQLite，整体零 npm 依赖，一个容器即可运行。
 
-需求文档见 [`docs/工单管理系统PRD_V1.2.docx`](docs/工单管理系统PRD_V1.2.docx)。
+需求文档见 [`docs/工单管理系统PRD_V2.0.docx`](docs/工单管理系统PRD_V2.0.docx)（当前基线，已同步 12-05 与 12-08 两轮变更；V1.2 见 [`docs/工单管理系统PRD_V1.2.docx`](docs/工单管理系统PRD_V1.2.docx)）。
 
 ## 功能范围
 
