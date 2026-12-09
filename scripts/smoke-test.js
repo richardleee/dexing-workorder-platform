@@ -675,6 +675,71 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     assert(noExport.status === 403, '无导出权限的 SIM 导出被拒绝');
   }
 
+  // 21. 本轮变更：状态改名（已注销→已停用）、恢复启用、删除、权限空清单保存
+  const newCardIccid = `898600${String(Date.now()).slice(-9)}4`;
+  const newCard = await call('POST', 'simcards', {
+    iccid: newCardIccid, card_type: '全网卡', card_size: '中卡',
+    purchase_date: new Date().toISOString().slice(0, 10)
+  }, cs);
+  assert(newCard.status === 200, '新 SIM 卡可入库');
+  const newCardId = newCard.data.data.id;
+
+  // 权限修复：显式清空（如移除操作日志权限）后回读应为空，不再回退角色默认
+  const emptyPermPhone = `134${String(Date.now()).slice(-8)}`;
+  const emptyPermUser = await call('POST', 'users', { phone: emptyPermPhone, name: '空权限测试', role: '安装工程师' }, admin);
+  const emptyPermUid = emptyPermUser.data.data && emptyPermUser.data.data.id;
+  if (emptyPermUid) {
+    const setEmpty = await call('PATCH', `users/${emptyPermUid}/permissions`, { permissions: [] }, admin);
+    assert(setEmpty.status === 200 && setEmpty.data.data.permissions.length === 0, '显式清空权限保存返回空清单');
+    const readEmpty = await call('GET', `users/${emptyPermUid}/permissions`, undefined, admin);
+    assert(readEmpty.status === 200 && readEmpty.data.data.permissions.length === 0,
+      '清空权限（含操作日志）后回读保持为空，未被角色默认还原');
+    // 非空清单仍按清单生效
+    const setOne = await call('PATCH', `users/${emptyPermUid}/permissions`, { permissions: ['log.view'] }, admin);
+    const readOne = await call('GET', `users/${emptyPermUid}/permissions`, undefined, admin);
+    assert(setOne.status === 200 && readOne.data.data.permissions.join(',') === 'log.view',
+      '重新分配操作日志权限后按清单生效');
+  }
+
+  // 停用登记：状态改为「已停用」，CSV 表头改「停用时间/停用原因」
+  const cancelRes = await call('POST', 'simcards/cancel', { id: newCardId, reason: '卡故障测试' }, cs);
+  assert(cancelRes.status === 200, 'SIM 卡可停用登记');
+  const canceledCard = (await call('GET', `simcards?keyword=${newCardIccid}`, undefined, cs)).data.data.list[0];
+  assert(canceledCard && canceledCard.status === '已停用', '停用后状态为「已停用」');
+  const voidTab = await call('GET', 'simcards?status=已停用', undefined, cs);
+  assert(voidTab.status === 200 && voidTab.data.data.list.some((c) => c.id === newCardId),
+    '按「已停用」状态可筛出停用的卡');
+
+  // 恢复启用：已停用 → 在库，清空停用信息与关联（用管理员，避免受演示账号显式权限清单影响）
+  const restoreRes = await call('POST', 'simcards/restore', { id: newCardId }, admin);
+  assert(restoreRes.status === 200, '已停用 SIM 卡可恢复启用');
+  const restored = (await call('GET', `simcards?keyword=${newCardIccid}`, undefined, admin)).data.data.list[0];
+  assert(restored && restored.status === '在库' && !restored.cancelled_at && !restored.cancel_reason,
+    '恢复后状态为「在库」且清空停用信息');
+  const restoreAgain = await call('POST', 'simcards/restore', { id: newCardId }, admin);
+  assert(restoreAgain.status === 400, '非停用状态不可重复恢复');
+
+  // 再停用后删除：台账记录移除、工单关联解绑
+  await call('POST', 'simcards/cancel', { id: newCardId, reason: '删除测试' }, admin);
+  const delRes = await call('POST', 'simcards/delete', { ids: [newCardId] }, admin);
+  assert(delRes.status === 200 && delRes.data.data.count === 1, '故障 SIM 卡可从台账删除');
+  const afterDel = await call('GET', `simcards?keyword=${newCardIccid}`, undefined, cs);
+  assert(afterDel.data.data.list.length === 0, '删除后台账不再返回该卡');
+
+  // 权限隔离：无恢复/删除权限时接口被拒绝
+  const opPermPhone = `133${String(Date.now()).slice(-8)}`;
+  const opPermUser = await call('POST', 'users', { phone: opPermPhone, name: 'SIM操作权限测试', role: '客服' }, admin);
+  const opPermUid = opPermUser.data.data && opPermUser.data.data.id;
+  if (opPermUid) {
+    await call('PATCH', `users/${opPermUid}/permissions`, { permissions: ['sim.stock'] }, admin);
+    const opLogin = await call('POST', 'auth/login', { phone: opPermPhone, password: opPermPhone.slice(-6) });
+    const opToken = opLogin.data.data ? opLogin.data.data.token : null;
+    const noRestore = await call('POST', 'simcards/restore', { id: 99999 }, opToken);
+    assert(noRestore.status === 403, '无恢复权限的账号调用恢复接口被拒绝');
+    const noDelete = await call('POST', 'simcards/delete', { ids: [99999] }, opToken);
+    assert(noDelete.status === 403, '无删除权限的账号调用删除接口被拒绝');
+  }
+
   console.log(`\n=== 结果：${passed} 通过 / ${failed} 失败 ===\n`);
   process.exit(failed ? 1 : 0);
 })().catch((err) => {

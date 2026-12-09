@@ -32,10 +32,11 @@ const meta = {
   cardSizes: ['大卡', '中卡', '小卡'],
   myPermissions: ['workorder.create', 'workorder.edit', 'workorder.cancel', 'workorder.accept', 'share',
     'sim.stock', 'sim.issued', 'sim.using', 'sim.used', 'sim.void', 'sim.issue', 'sim.return',
-    'sim.cancel', 'sim.create', 'sim.import', 'sim.export', 'profile.manage', 'stats.view', 'log.view'],
+    'sim.cancel', 'sim.create', 'sim.import', 'sim.export', 'sim.restore', 'sim.delete',
+    'profile.manage', 'stats.view', 'log.view'],
   simStatusPermissions: {
     '在库': 'sim.stock', '已领用': 'sim.issued', '使用中': 'sim.using',
-    '已使用': 'sim.used', '已注销': 'sim.void'
+    '已使用': 'sim.used', '已停用': 'sim.void'
   },
   mySims: []
 };
@@ -86,7 +87,14 @@ const simData = {
     batch_no: 'BATCH-001', workorder_code: wo.code, pending_return: 0,
     workorder_enterprise: '测试企业', workorder_plate: '粤BD12345',
     workorder_vehicle_type: '客运', workorder_device_type: '定位终端'
-  }], total: 1, page: 1, pageSize: 20
+  }, {
+    id: 9, iccid: '89860012345678900009', iccidMasked: '898600********0009',
+    card_type: '定向卡', card_vendor: '', carrier: '联通', imei: '', status: '已停用',
+    holder_id: null, holder_name: '', issued_at: null, purchase_date: '2026-12-05',
+    batch_no: 'BATCH-002', workorder_code: '', pending_return: 0,
+    workorder_enterprise: '', workorder_plate: '', cancelled_at: ts, cancel_reason: '卡故障',
+    workorder_vehicle_type: '', workorder_device_type: ''
+  }], total: 2, page: 1, pageSize: 20
 };
 const logData = {
   list: [{
@@ -329,6 +337,24 @@ const cases = [
     const html = V.simcards(state, simData, limited);
     if (html.includes('data-action="sim-create"') || html.includes('data-action="sim-import"')) {
       throw new Error('无权限仍显示入库按钮');
+    }
+    return html;
+  }],
+  ['simcards（状态改名：已停用 + 恢复/删除按钮）', () => {
+    const html = V.simcards(state, simData, meta);
+    if (!html.includes('>已停用</button>')) throw new Error('状态标签页缺少「已停用」');
+    if (!html.includes('data-action="sim-restore"')) throw new Error('缺少恢复启用批量按钮');
+    if (!html.includes('data-action="sim-delete"')) throw new Error('缺少删除批量按钮');
+    if (!html.includes('data-action="sim-restore-one"') || !html.includes('data-action="sim-delete-one"')) {
+      throw new Error('缺少行级恢复/删除按钮');
+    }
+    if (html.includes('已注销')) throw new Error('仍残留「已注销」字样');
+    return html;
+  }],
+  ['modal:cancelSim（停用登记文案）', () => {
+    const html = V.modals.cancelSim(3);
+    if (!html.includes('已停用') || !html.includes('停用原因') || html.includes('注销')) {
+      throw new Error('停用弹窗文案未更新');
     }
     return html;
   }]

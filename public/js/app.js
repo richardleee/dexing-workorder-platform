@@ -566,14 +566,47 @@
       case 'sim-cancel': {
         let ids = selectedIds();
         if (!ids.length) ids = state.simList.filter((c) => c.status === '在库' || c.status === '已领用').map((c) => c.id);
-        if (!ids.length) throw new Error('请先勾选要注销的 SIM 卡');
+        if (!ids.length) throw new Error('请先勾选要停用的 SIM 卡');
         state.modalContext = { ids };
-        UI.modal({ title: '注销登记', body: Views.modals.cancelSim(ids.length) }); return;
+        UI.modal({ title: '停用登记', body: Views.modals.cancelSim(ids.length) }); return;
       }
 
       case 'sim-cancel-one':
         state.modalContext = { ids: [Number(id)] };
-        UI.modal({ title: '注销登记', body: Views.modals.cancelSim(1) }); return;
+        UI.modal({ title: '停用登记', body: Views.modals.cancelSim(1) }); return;
+
+      case 'sim-restore': {
+        let ids = selectedIds();
+        if (!ids.length) ids = state.simList.filter((c) => c.status === '已停用').map((c) => c.id);
+        if (!ids.length) throw new Error('请先勾选要恢复的「已停用」SIM 卡');
+        confirmModal('恢复启用', `将把选中的 ${ids.length} 张「已停用」卡重新启用为「在库」。`, 'sim-restore-do', { ids }); return;
+      }
+
+      case 'sim-restore-one':
+        confirmModal('恢复启用', '将该「已停用」的卡重新启用为「在库」。', 'sim-restore-do', { ids: [Number(id)] }); return;
+
+      case 'sim-restore-do': {
+        let done = 0;
+        for (const sid of state.modalContext.ids) {
+          try { await Api.post('simcards/restore', { id: sid }); done += 1; }
+          catch (err) { UI.toast(`卡 ${sid}：${err.message}`, 'error'); }
+        }
+        UI.closeModal(); UI.toast(`已恢复 ${done} 张 SIM 卡`, 'success'); await render(); return;
+      }
+
+      case 'sim-delete': {
+        let ids = selectedIds();
+        if (!ids.length) throw new Error('请先勾选要删除的 SIM 卡');
+        confirmModal('删除 SIM 卡', `将永久删除选中的 ${ids.length} 张卡及其台账记录（用于卡片故障、不再保留台账的场景），此操作不可恢复。`, 'sim-delete-do', { ids }); return;
+      }
+
+      case 'sim-delete-one':
+        confirmModal('删除 SIM 卡', '将永久删除该卡及其台账记录（卡片故障时使用），此操作不可恢复。', 'sim-delete-do', { ids: [Number(id)] }); return;
+
+      case 'sim-delete-do': {
+        const r = await Api.post('simcards/delete', { ids: state.modalContext.ids });
+        UI.closeModal(); UI.toast(`已删除 ${r.count} 张 SIM 卡`, 'success'); await render(); return;
+      }
 
       case 'sim-return': {
         const ids = state.simList.filter((c) => c.status === '已领用' && c.holder_id === state.meta.user.id && !c.pending_return).map((c) => c.id);
@@ -837,7 +870,7 @@
           try { await Api.post('simcards/cancel', { id: sid, reason: data.reason }); done += 1; }
           catch (err) { UI.toast(`卡 ${sid}：${err.message}`, 'error'); }
         }
-        UI.closeModal(); UI.toast(`已注销 ${done} 张 SIM 卡`, 'success'); await render(); return;
+        UI.closeModal(); UI.toast(`已停用 ${done} 张 SIM 卡`, 'success'); await render(); return;
       }
 
       case 'user-create': {

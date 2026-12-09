@@ -18,8 +18,8 @@
 | 外地技术派单 | 客服录入工单后自动生成派单文案（新版模板：指定工程师 / 工单编号 / 类别 / 企业 / 车牌 / 车辆类型 / 设备厂家 / 型号 / 主机路数 / 设备故障类型 / **运维需求** / 维修地点 / 联系方式），可在详情页「分享到技术运维群」一键复制；配置 `WECOM_WEBHOOK` 后自动推送企业微信群机器人，推送失败自动降级为手动复制 |
 | 操作日志 | 独立页面记录工单创建 / 修改 / 派单 / 接收 / 验收 / 使用 SIM / 照片上传与删除 / 分享等全部操作，支持按工单编号、操作类型、操作人、日期检索；工程师仅可见自己负责工单的记录 |
 | 查询统计 | 按完成日期、客户姓名、类别、状态、处理工程师组合筛选，分页，CSV 导出；完成率与平均处理时长 |
-| SIM 卡 | 单张录入与批量导入（去重、整批回滚）、领用、工单中用 ICCID 后 4 位匹配、回收交回与客服确认、注销、台账与统计、CSV 导出；卡类别调整为**全网卡 / 定向卡 / 粤港澳三地卡**三类（旧测试数据已清理），另有**卡大小（大卡 / 中卡 / 小卡）**独立维度与**卡商全称**；台账增加企业名称、车牌、车辆类型、设备类型四列，支持按企业 / 车牌 / 卡号 / 卡商检索 |
-| 权限配置 | **账号权限可配置**：管理员可为单个客服 / 工程师账号分配权限（覆盖角色默认，支持增减，清空恢复默认）；系统管理员默认拥有全部权限；权限项覆盖录入 / 修改 / 作废 / 验收工单、群分享、档案维护、统计、日志、人员与字典管理，其中 **SIM 卡管理拆分为 11 项细分权限**（在库 / 已领用 / 使用中 / 已使用 / 已注销 / 登记领用 / 确认回收 / 注销登记 / 单张入库 / 批量导入 / 导出），按权限控制状态可见性与操作按钮 |
+| SIM 卡 | 单张录入与批量导入（去重、整批回滚）、领用、工单中用 ICCID 后 4 位匹配、回收交回与客服确认、**停用 / 恢复启用 / 删除**（「已注销」更名为「已停用」，语义不变；停用后可恢复为「在库」或彻底删除故障卡及其台账记录）、台账与统计、CSV 导出（表头为停用时间 / 停用原因）；卡类别调整为**全网卡 / 定向卡 / 粤港澳三地卡**三类（旧测试数据已清理），另有**卡大小（大卡 / 中卡 / 小卡）**独立维度与**卡商全称**；台账增加企业名称、车牌、车辆类型、设备类型四列，支持按企业 / 车牌 / 卡号 / 卡商检索 |
+| 权限配置 | **账号权限可配置**：管理员可为单个客服 / 工程师账号分配权限（覆盖角色默认，支持增减；**显式清空清单不再回退角色默认**——例如可持久移除工程师的「操作日志」权限）；系统管理员默认拥有全部权限；权限项覆盖录入 / 修改 / 作废 / 验收工单、群分享、档案维护、统计、日志、人员与字典管理，其中 **SIM 卡管理拆分为 13 项细分权限**（在库 / 已领用 / 使用中 / 已使用 / 已停用 / 登记领用 / 确认回收 / 停用登记 / 单张入库 / 批量导入 / 导出 / 恢复启用 / 删除），按权限控制状态可见性与操作按钮 |
 | 管理员 | 人员启用 / 停用、**手机号 / 姓名 / 角色 / 密码修改**（手机号需唯一，改号后旧号立即无法登录；禁止改自己角色；改手机号 / 密码 / 角色后旧会话失效）；**五类字典**（设备类别、卡类别、运营状况、车辆类型、设备故障类型）的**新增、改名、删除**（改名同事务同步历史工单 / SIM 卡，故障类型同步 JSON 数组内取值，已被引用的取值禁止删除）；操作时间轴审计 |
 | 页面布局 | 工单详情为单卡片分区 + 顶部摘要条 + 操作条，时间轴默认折叠；工单录入为三列紧凑分组表单（基础 / 车辆 / 故障运维 / 设备）；工单列表筛选栏单行、表格密行，筛选与表格收进同一卡片 |
 
@@ -102,7 +102,7 @@ npm start
 | 工单 | `GET/POST /api/workorders`、`GET/PATCH /api/workorders/:id`、`POST /api/workorders/accept`（单条 / 批量验收）、`POST /api/workorders/:id/{claim,receive,close,cancel,complete,staff-finish,photos,share,use-sim,release-sim}`（`staff-finish` 为客服处理结束异地 / 自维工单）、`DELETE /api/workorders/:id/photos/:photoId`、`GET /api/workorders/export` |
 | 车辆设备档案 | `GET /api/vehicle-profiles`、`GET /api/vehicle-profiles/lookup?plateNo=`、`GET /api/vehicle-profiles/export`、`POST /api/vehicle-profiles`、`POST /api/vehicle-profiles/import`、`PATCH/DELETE /api/vehicle-profiles/:id` |
 | 操作日志 | `GET /api/workorder-logs?code=&action=&actor=&dateFrom=&dateTo=&page=&pageSize=` |
-| SIM 卡 | `GET/POST /api/simcards`、`GET /api/simcards/mine`、`POST /api/simcards/{import,issue,return,confirm-return,cancel}`、`GET /api/simcards/export` |
+| SIM 卡 | `GET/POST /api/simcards`、`GET /api/simcards/mine`、`POST /api/simcards/{import,issue,return,confirm-return,cancel,restore,delete}`（`cancel` 为停用登记、`restore` 恢复启用、`delete` 删除故障卡）、`GET /api/simcards/export` |
 | 管理 | `GET/POST /api/users`、`PATCH /api/users/:id`、`POST /api/users/:id/toggle`、`GET /api/permissions`、`GET/PATCH /api/users/:id/permissions`、`GET/POST /api/dicts`、`PATCH/DELETE /api/dicts/:id`、`GET /api/stats` |
 | 运维 | `GET /api/health` |
 
@@ -132,11 +132,11 @@ npm start
 node scripts/smoke-test.js          # 端到端接口测试，需先启动服务
 # 指向其他地址
 BASE_URL=http://127.0.0.1:18088 node scripts/smoke-test.js
-node scripts/render-check.js        # 前端模板渲染自检，48 项，无需服务
-node scripts/cdp-check.js           # 无头 Chrome 页面验收，22 项，需服务与本机 Chrome
+node scripts/render-check.js        # 前端模板渲染自检，50 项，无需服务
+node scripts/cdp-check.js           # 无头 Chrome 页面验收，24 项，需服务与本机 Chrome
 ```
 
-`smoke-test.js` 共 144 项断言，覆盖：健康检查与静态页、四类角色登录、工单自动编号、
+`smoke-test.js` 共 158 项断言，覆盖：健康检查与静态页、四类角色登录、工单自动编号、
 **司机字段留空可创建 / 可清空**、公共池可见性、**两人并发领取仅一人成功（TC-13）**、
 接收 / 不需要上门 / 完成 / 作废、ICCID 后 4 位匹配使用、照片上传访问与**误传照片删除（含文件清理）**、
 工单终结 SIM 自动置「已使用」、作废回退「已领用」、
@@ -150,11 +150,14 @@ node scripts/cdp-check.js           # 无头 Chrome 页面验收，22 项，需�
 车辆档案自动沉淀 / lookup 带出 / CRUD / 批量导入（覆盖更新）/ 备注 / CSV 导出、
 SIM 卡类别三类与旧测试数据清理、卡大小入库与校验、SIM 卡 11 项细分权限与状态可见性、
 权限分配（覆盖语义 + 生效验证 + 非管理员隔离）、
-批量验收（时间 / 验收人必填、状态不符跳过、工程师无权）、新版群派单模板（含「运维需求」）**。
+批量验收（时间 / 验收人必填、状态不符跳过、工程师无权）、新版群派单模板（含「运维需求」），
+以及本轮：**「已注销」改「已停用」、停用后可恢复启用 / 删除故障卡（解绑工单与清理台账）、
+SIM 卡 13 项细分权限与恢复 / 删除接口权限隔离、显式清空权限不再回退角色默认（可持久移除操作日志权限）**。
 
-无头 Chrome（CDP）另做 22 项页面验收：工单详情分区、录入页分组表单与 9 个故障复选项（含「其他」）、
+无头 Chrome（CDP）另做 24 项页面验收：工单详情分区、录入页分组表单与 9 个故障复选项（含「其他」）、
 派单方式含客户自行维护 / 异地技术、类别含拆机 / 移机、批量验收按钮、车辆设备档案页（备注 / 导出）、
-权限配置页含 SIM 细分权限、SIM 入库弹窗卡大小与三类卡类别、列表新增列、操作日志页、五类字典页、
+权限配置页含 SIM 细分权限、SIM 状态标签「已停用」与批量操作（恢复 / 停用 / 删除）、
+SIM 入库弹窗卡大小与三类卡类别、列表新增列、操作日志页、五类字典页、
 390px 手机视口无横向溢出，且无 JavaScript 运行时错误。
 可用 `CHROME_PATH` 指定浏览器路径，`BASE_URL` 指定被测地址。
 

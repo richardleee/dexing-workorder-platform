@@ -19,7 +19,7 @@ window.UI = (function () {
     '待处理': 'tag-wait', '已接收任务': 'tag-received', '已完成': 'tag-done',
     '已关闭': 'tag-closed', '已取消': 'tag-cancel', '已验收': 'tag-done'
   };
-  const simClass = { '在库': 'tag-stock', '已领用': 'tag-issued', '使用中': 'tag-using', '已使用': 'tag-used', '已注销': 'tag-void' };
+  const simClass = { '在库': 'tag-stock', '已领用': 'tag-issued', '使用中': 'tag-using', '已使用': 'tag-used', '已停用': 'tag-void' };
   function woTag(s) { return `<span class="tag ${woClass[s] || 'tag-closed'}">${esc(s)}</span>`; }
   function simTag(s) { return `<span class="tag ${simClass[s] || 'tag-closed'}">${esc(s)}</span>`; }
   function empty(text = '暂无数据') {
@@ -445,7 +445,7 @@ window.Views = (function () {
   /* ---------------- SIM 卡台账 ---------------- */
   const simTabs = [
     { key: '', label: '全部' }, { key: '在库', label: '在库' }, { key: '已领用', label: '已领用' },
-    { key: '使用中', label: '使用中' }, { key: '已使用', label: '已使用' }, { key: '已注销', label: '已注销' }
+    { key: '使用中', label: '使用中' }, { key: '已使用', label: '已使用' }, { key: '已停用', label: '已停用' }
   ];
   function simcards(state, data, meta) {
     const f = state.filters.sim;
@@ -458,7 +458,7 @@ window.Views = (function () {
     const visibleTabs = simTabs.filter((t) => !t.key || isAdmin || isEng || hp(statusPerm[t.key]));
     const selectable = isStaff;
     return `<div class="page-head">
-      <div><h2>SIM 卡管理</h2><p>采购入库、领用、使用、回收、注销全流程台账</p></div>
+      <div><h2>SIM 卡管理</h2><p>采购入库、领用、使用、回收、停用、恢复、删除全流程台账</p></div>
       <div class="btn-row">
         ${isStaff && hp('sim.export') ? '<button class="btn btn-outline" data-action="export-sim">导出 CSV</button>' : ''}
         ${isStaff && hp('sim.import') ? '<button class="btn btn-outline" data-action="sim-import">批量导入</button>' : ''}
@@ -481,7 +481,9 @@ window.Views = (function () {
         <span>已选 <b id="sim-selected-count">0</b> 张</span><span class="spacer"></span>
         ${hp('sim.issue') ? '<button class="btn btn-outline btn-sm" data-action="sim-issue">登记领用</button>' : ''}
         ${hp('sim.return') ? '<button class="btn btn-outline btn-sm" data-action="sim-confirm-return">确认回收</button>' : ''}
-        ${hp('sim.cancel') ? '<button class="btn btn-danger btn-sm" data-action="sim-cancel">注销登记</button>' : ''}
+        ${hp('sim.restore') ? '<button class="btn btn-outline btn-sm" data-action="sim-restore">恢复启用</button>' : ''}
+        ${hp('sim.cancel') ? '<button class="btn btn-danger btn-sm" data-action="sim-cancel">停用登记</button>' : ''}
+        ${hp('sim.delete') ? '<button class="btn btn-danger btn-sm" data-action="sim-delete">删除</button>' : ''}
       </div>` : ''}
       <div class="table-wrap">${data.list.length ? `<table class="data"><thead><tr>
         ${selectable ? '<th class="cell-check" style="width:36px"></th>' : ''}
@@ -489,7 +491,7 @@ window.Views = (function () {
         <th>车辆类型 / 设备类型</th><th>关联设备 IMEI</th><th>状态</th>
         <th>领用工程师</th><th>领用时间</th><th>关联工单</th><th>采购 / 批次</th><th>操作</th>
       </tr></thead><tbody>${data.list.map((r) => `<tr>
-        ${selectable ? `<td class="cell-check"><input type="checkbox" class="checkbox" data-sim-id="${r.id}" ${['在库', '已领用'].includes(r.status) || r.pending_return ? '' : 'disabled'}></td>` : ''}
+        ${selectable ? `<td class="cell-check"><input type="checkbox" class="checkbox" data-sim-id="${r.id}" ${['在库', '已领用', '已停用'].includes(r.status) || r.pending_return ? '' : 'disabled'}></td>` : ''}
         <td data-label="ICCID"><div class="cell-title mono">${E(r.iccidMasked)}</div><div class="cell-sub mono">${E(r.iccid)}</div></td>
         <td data-label="卡类别 / 运营商">${E(r.card_type)}${r.card_size ? `<span class="cell-sub">${E(r.card_size)}</span>` : ''}<div class="cell-sub">${E(r.carrier || '—')}</div></td>
         <td data-label="卡商全称">${E(r.card_vendor || '—')}</td>
@@ -502,7 +504,9 @@ window.Views = (function () {
         <td data-label="关联工单" class="mono">${E(r.workorder_code || '—')}</td>
         <td data-label="采购 / 批次">${E(r.purchase_date)}<div class="cell-sub">${E(r.batch_no || '—')}</div></td>
         <td class="actions">
-          ${isStaff && hp('sim.cancel') && r.status !== '已注销' && r.status !== '使用中' ? `<button class="btn btn-outline btn-sm" data-action="sim-cancel-one" data-id="${r.id}">注销</button>` : ''}
+          ${isStaff && hp('sim.cancel') && r.status !== '已停用' && r.status !== '使用中' ? `<button class="btn btn-outline btn-sm" data-action="sim-cancel-one" data-id="${r.id}">停用</button>` : ''}
+          ${isStaff && hp('sim.restore') && r.status === '已停用' ? `<button class="btn btn-outline btn-sm" data-action="sim-restore-one" data-id="${r.id}">恢复</button>` : ''}
+          ${isStaff && hp('sim.delete') ? `<button class="btn btn-danger btn-sm" data-action="sim-delete-one" data-id="${r.id}">删除</button>` : ''}
           ${isEng && r.status === '已领用' && r.holder_id === meta.user.id ? `<button class="btn btn-outline btn-sm" data-action="sim-return-one" data-id="${r.id}">交回</button>` : ''}
         </td>
       </tr>`).join('')}</tbody></table>` : UI.empty('没有符合条件的 SIM 卡')}</div>
@@ -726,9 +730,9 @@ window.Views = (function () {
       <button type="submit" class="btn btn-primary">确认领用</button>
     </form>`,
     cancelSim: (count) => `<form data-form="sim-cancel" data-count="${count}">
-      <div class="notice">将把选中的 <b>${count}</b> 张卡登记为「已注销」，并记录注销时间。</div>
-      ${UI.field('注销原因', 'reason', { required: true, placeholder: '如：卡损坏、运营商回收、不再使用' })}
-      <button type="submit" class="btn btn-danger">确认注销</button>
+      <div class="notice">将把选中的 <b>${count}</b> 张卡登记为「已停用」；停用后可在台账中「恢复启用」或「删除」。</div>
+      ${UI.field('停用原因', 'reason', { required: true, placeholder: '如：卡损坏、运营商回收、不再使用' })}
+      <button type="submit" class="btn btn-danger">确认停用</button>
     </form>`,
     cancelWo: () => `<form data-form="wo-cancel">
       <div class="notice">作废后工单状态变为「已取消」，已绑定的 SIM 卡将自动回退为「已领用」。</div>

@@ -149,7 +149,7 @@ async function waitFor(fn, timeout = 15000) {
       permText.includes('权限项清单') && permText.includes('账号权限分配') && permText.includes('分配权限'),
       permText.slice(0, 140));
     check('权限清单含 SIM 卡细分权限',
-      ['在库', '已领用', '使用中', '已使用', '已注销', '登记领用', '确认回收', '注销登记', '单张入库', '批量导入', '导出']
+      ['在库', '已领用', '使用中', '已使用', '已停用', '登记领用', '确认回收', '停用登记', '单张入库', '批量导入', '导出', '恢复启用', '删除']
         .every((s) => permText.includes(s)), permText.slice(0, 400));
 
     await goto('workorders/1');
@@ -164,6 +164,16 @@ async function waitFor(fn, timeout = 15000) {
     check('SIM 台账显示卡商与新关联列',
       simHead.includes('卡商全称') && simHead.includes('企业名称 / 车牌')
       && simHead.includes('车辆类型 / 设备类型'), simHead);
+    const simStatusUi = await evaluate(`(() => {
+      const tabs = document.querySelector('.tabs')?.innerText || '';
+      const bulk = document.querySelector('.bulk-bar')?.innerText || '';
+      return { tabs, bulk };
+    })()`);
+    check('SIM 状态标签改为「已停用」',
+      simStatusUi.tabs.includes('已停用') && !simStatusUi.tabs.includes('已注销'), simStatusUi.tabs);
+    check('SIM 批量操作含恢复启用 / 停用登记 / 删除',
+      simStatusUi.bulk.includes('恢复启用') && simStatusUi.bulk.includes('停用登记') && simStatusUi.bulk.includes('删除'),
+      simStatusUi.bulk);
     const cardSizeInfo = await evaluate(`(async () => {
       const btn = document.querySelector('[data-action="sim-create"]');
       if (!btn) return { hasCreateBtn: false };

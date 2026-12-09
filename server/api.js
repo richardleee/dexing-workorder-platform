@@ -202,9 +202,12 @@ function isStaff(user) { return user.role === '客服' || user.role === '系统�
 
 // 角色默认权限 + 管理员分配：一旦管理员为账号显式分配过权限，则完全按分配清单生效
 // （覆盖角色默认，支持增减）；未分配过的账号使用角色默认权限。系统管理员始终拥有全部权限。
+// 哨兵：显式分配了空清单时写入，用于与「从未分配」区分，保证清空权限（如移除操作日志权限）可持久保存。
+const PERM_NONE_SENTINEL = '__none__';
 const ALL_SIM_PERMISSIONS = [
   'sim.stock', 'sim.issued', 'sim.using', 'sim.used', 'sim.void',
-  'sim.issue', 'sim.return', 'sim.cancel', 'sim.create', 'sim.import', 'sim.export'
+  'sim.issue', 'sim.return', 'sim.cancel', 'sim.create', 'sim.import', 'sim.export',
+  'sim.restore', 'sim.delete'
 ];
 const ROLE_DEFAULT_PERMISSIONS = {
   '客服': [
@@ -215,9 +218,11 @@ const ROLE_DEFAULT_PERMISSIONS = {
   '系统管理员': PERMISSIONS.map((p) => p.key)
 };
 function userPermissions(user) {
-  const explicit = db.prepare('SELECT permission FROM user_permissions WHERE user_id = ?')
-    .all(user.id).map((r) => r.permission);
-  if (explicit.length) return explicit;
+  const rows = db.prepare('SELECT permission FROM user_permissions WHERE user_id = ?').all(user.id);
+  // 区分「从未分配」与「显式分配了空清单」：存在任何 user_permissions 记录（含哨兵行）
+  // 即视为显式分配，按清单生效；只有完全没有任何记录时才回退到角色默认。
+  // 空清单用哨兵 key 落库，避免“取消全部权限（例如移除操作日志权限）”保存后又被角色默认还原。
+  if (rows.length) return rows.map((r) => r.permission).filter((p) => p !== PERM_NONE_SENTINEL);
   return ROLE_DEFAULT_PERMISSIONS[user.role] || [];
 }
 function can(user, permission) {
@@ -1005,8 +1010,13 @@ function setUserPermissions(user, id, body) {
   for (const p of list) if (!valid.includes(p)) bad(`未知权限：${p}`);
   return tx(() => {
     db.prepare('DELETE FROM user_permissions WHERE user_id = ?').run(id);
-    for (const p of list) {
-      db.prepare('INSERT INTO user_permissions (user_id, permission) VALUES (?, ?)').run(id, p);
+    if (!list.length) {
+      // 显式清空：写入哨兵行，标记该账号已被显式分配（空清单），不再回退角色默认
+      db.prepare('INSERT INTO user_permissions (user_id, permission) VALUES (?, ?)').run(id, PERM_NONE_SENTINEL);
+    } else {
+      for (const p of list) {
+        db.prepare('INSERT INTO user_permissions (user_id, permission) VALUES (?, ?)').run(id, p);
+      }
     }
     return { id, permissions: list };
   });
@@ -1078,8 +1088,8 @@ function exportSimCards(user, res, url) {
     { key: 'status', label: '状态' }, { key: 'purchase_date', label: '采购日期' },
     { key: 'batch_no', label: '批次号' }, { key: 'holder_name', label: '领用工程师' },
     { key: 'issued_at', label: '领用时间' }, { key: 'workorder_code', label: '关联工单' },
-    { key: 'used_at', label: '使用时间' }, { key: 'cancelled_at', label: '注销时间' },
-    { key: 'cancel_reason', label: '注销原因' }, { key: 'remark', label: '备注' }
+    { key: 'used_at', label: '使用时间' }, { key: 'cancelled_at', label: '停用时间' },
+    { key: 'cancel_reason', label: '停用原因' }, { key: 'remark', label: '备注' }
   ];
   U.sendCsv(res, `SIM卡台账_${U.dateInCn()}.csv`, U.toCsv(headers, rows));
 }
@@ -1203,15 +1213,50 @@ function confirmReturnSimCards(user, body) {
 function cancelSimCard(user, body) {
   requirePermission(user, 'sim.cancel');
   const id = Number(body.id);
-  if (!id) bad('请选择要注销的 SIM 卡');
+  if (!id) bad('请选择要停用的 SIM 卡');
   const card = getSim(id);
-  if (card.status === '已注销') bad('该卡已注销');
-  if (card.status === '使用中') bad('该卡正在工单中使用，需先解绑或等工单终结后再注销');
+  if (card.status === '已停用') bad('该卡已停用');
+  if (card.status === '使用中') bad('该卡正在工单中使用，需先解绑或等工单终结后再停用');
   return tx(() => {
-    db.prepare(`UPDATE sim_cards SET status = '已注销', cancelled_at = ?, cancel_reason = ?, holder_id = NULL, pending_return = 0 WHERE id = ?`)
+    db.prepare(`UPDATE sim_cards SET status = '已停用', cancelled_at = ?, cancel_reason = ?, holder_id = NULL, pending_return = 0, workorder_id = NULL WHERE id = ?`)
       .run(U.now(), body.reason ? String(body.reason).trim() : '不再使用', id);
-    simLog(id, '注销登记', user.id, body.reason ? String(body.reason).trim() : '不再使用');
+    simLog(id, '停用登记', user.id, body.reason ? String(body.reason).trim() : '不再使用');
     return { id };
+  });
+}
+
+function restoreSimCard(user, body) {
+  requirePermission(user, 'sim.restore');
+  const id = Number(body.id);
+  if (!id) bad('请选择要恢复的 SIM 卡');
+  const card = getSim(id);
+  if (card.status !== '已停用') bad(`仅「已停用」的卡可恢复，当前状态为「${card.status}」`);
+  return tx(() => {
+    db.prepare(`UPDATE sim_cards SET status = '在库', cancelled_at = NULL, cancel_reason = NULL, holder_id = NULL, issued_at = NULL, issued_by = NULL, pending_return = 0, workorder_id = NULL, used_at = NULL WHERE id = ?`)
+      .run(id);
+    simLog(id, '恢复启用', user.id, `由「已停用」恢复为「在库」${body.reason ? '：' + String(body.reason).trim() : ''}`);
+    return { id };
+  });
+}
+
+function deleteSimCard(user, body) {
+  requirePermission(user, 'sim.delete');
+  const ids = (body.ids || []).map(Number).filter(Boolean);
+  if (!ids.length && body.id) ids.push(Number(body.id));
+  if (!ids.length) bad('请选择要删除的 SIM 卡');
+  const reason = body.reason ? String(body.reason).trim() : '卡片故障，不再保留台账';
+  return tx(() => {
+    let count = 0;
+    for (const id of ids) {
+      const card = db.prepare('SELECT * FROM sim_cards WHERE id = ?').get(id);
+      if (!card) continue;
+      // 故障卡片删除：解绑工单关联、清理操作日志，再删除卡记录本身（不可恢复）
+      db.prepare('UPDATE workorders SET sim_id = NULL WHERE sim_id = ?').run(id);
+      db.prepare('DELETE FROM sim_logs WHERE sim_id = ?').run(id);
+      db.prepare('DELETE FROM sim_cards WHERE id = ?').run(id);
+      count += 1;
+    }
+    return { count };
   });
 }
 
@@ -1673,6 +1718,8 @@ async function handleApi(req, res, url) {
       if (parts[1] === 'return' && method === 'POST') return U.ok(res, returnSimCards(user, await U.readBody(req)));
       if (parts[1] === 'confirm-return' && method === 'POST') return U.ok(res, confirmReturnSimCards(user, await U.readBody(req)));
       if (parts[1] === 'cancel' && method === 'POST') return U.ok(res, cancelSimCard(user, await U.readBody(req)));
+      if (parts[1] === 'restore' && method === 'POST') return U.ok(res, restoreSimCard(user, await U.readBody(req)));
+      if (parts[1] === 'delete' && method === 'POST') return U.ok(res, deleteSimCard(user, await U.readBody(req)));
     }
 
     throw new ApiError(404, `接口不存在：${method} ${url.pathname}`);

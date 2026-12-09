@@ -188,13 +188,15 @@ const PERMISSIONS = [
   { key: 'sim.issued', label: 'SIM 卡 · 已领用' },
   { key: 'sim.using', label: 'SIM 卡 · 使用中' },
   { key: 'sim.used', label: 'SIM 卡 · 已使用' },
-  { key: 'sim.void', label: 'SIM 卡 · 已注销' },
+  { key: 'sim.void', label: 'SIM 卡 · 已停用' },
   { key: 'sim.issue', label: 'SIM 卡 · 登记领用' },
   { key: 'sim.return', label: 'SIM 卡 · 确认回收' },
-  { key: 'sim.cancel', label: 'SIM 卡 · 注销登记' },
+  { key: 'sim.cancel', label: 'SIM 卡 · 停用登记' },
   { key: 'sim.create', label: 'SIM 卡 · 单张入库' },
   { key: 'sim.import', label: 'SIM 卡 · 批量导入' },
   { key: 'sim.export', label: 'SIM 卡 · 导出' },
+  { key: 'sim.restore', label: 'SIM 卡 · 恢复启用' },
+  { key: 'sim.delete', label: 'SIM 卡 · 删除' },
   { key: 'profile.manage', label: '车辆设备档案维护' },
   { key: 'stats.view', label: '统计报表' },
   { key: 'log.view', label: '操作日志' },
@@ -207,10 +209,10 @@ const CARD_TYPE_MAP = {
   '小流量卡': '定向卡', '两地大流量卡': '粤港澳三地卡', '粤港澳卡': '粤港澳三地卡',
   '其他': '全网卡', '全网卡': '全网卡', '定向卡': '定向卡'
 };
-// 卡状态 → 查看权限 key
+// 卡状态 → 查看权限 key（2026-12-09 修订：已注销 → 已停用）
 const SIM_STATUS_PERMISSION = {
   '在库': 'sim.stock', '已领用': 'sim.issued', '使用中': 'sim.using',
-  '已使用': 'sim.used', '已注销': 'sim.void'
+  '已使用': 'sim.used', '已停用': 'sim.void'
 };
 
 function columnExists(table, column) {
@@ -277,6 +279,10 @@ function migrate() {
   }
   // 字典只保留三类：删除多余的卡类别字典项（若有）
   db.prepare(`DELETE FROM dicts WHERE type = 'card_type' AND value NOT IN ('全网卡','定向卡','粤港澳三地卡')`).run();
+
+  // SIM 状态口径调整（2026-12-09）：历史「已注销」统一改为「已停用」，语义不变。
+  // 幂等：UPDATE 只会命中旧值，重复执行无副作用。
+  db.exec("UPDATE sim_cards SET status = '已停用' WHERE status = '已注销'");
 
   // 卡类别口径调整后清理旧测试数据：一次性执行，解绑工单的 SIM 关联并清空 SIM 卡与日志。
   // 通过 meta 标记保证幂等，不重复执行；如需再次清理可删除该标记。
