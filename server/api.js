@@ -746,6 +746,7 @@ function deletePhoto(user, wo, photoId) {
 
 /** 工单操作日志：工程师仅可查看自己负责工单的记录 */
 function listWorkorderLogs(user, url) {
+  requirePermission(user, 'log.view');
   const q = url.searchParams;
   const clauses = [];
   const args = [];

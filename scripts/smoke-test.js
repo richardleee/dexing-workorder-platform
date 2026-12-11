@@ -701,6 +701,28 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
       '重新分配操作日志权限后按清单生效');
   }
 
+  // 权限生效性：取消 log.view 后操作日志接口真正拒绝（用户反馈"保存不成功"的根因）
+  const logEffPhone = `135${String(Date.now()).slice(-8)}`;
+  const logEffUser = await call('POST', 'users', { phone: logEffPhone, name: '日志生效测试', role: '安装工程师' }, admin);
+  const logEffUid = logEffUser.data.data && logEffUser.data.data.id;
+  if (logEffUid) {
+    // 先分配 log.view：可访问操作日志
+    await call('PATCH', `users/${logEffUid}/permissions`, { permissions: ['log.view'] }, admin);
+    const withLogin = await call('POST', 'auth/login', { phone: logEffPhone, password: logEffPhone.slice(-6) });
+    const withToken = withLogin.data.data ? withLogin.data.data.token : null;
+    const logsAllowed = await call('GET', 'workorder-logs?pageSize=1', undefined, withToken);
+    assert(logsAllowed.status === 200, '分配 log.view 后可访问操作日志');
+    // 取消 log.view：同一账号再次登录后被拒绝
+    await call('PATCH', `users/${logEffUid}/permissions`, { permissions: [] }, admin);
+    const withoutLogin = await call('POST', 'auth/login', { phone: logEffPhone, password: logEffPhone.slice(-6) });
+    const withoutToken = withoutLogin.data.data ? withoutLogin.data.data.token : null;
+    const withoutMeta = await call('GET', 'meta', undefined, withoutToken);
+    assert(Array.isArray(withoutMeta.data.data.myPermissions) && !withoutMeta.data.data.myPermissions.includes('log.view'),
+      '取消 log.view 后 meta.myPermissions 不再包含该权限');
+    const logsDenied = await call('GET', 'workorder-logs?pageSize=1', undefined, withoutToken);
+    assert(logsDenied.status === 403, '取消 log.view 后访问操作日志被 403 拒绝（权限真正生效）');
+  }
+
   // 停用登记：状态改为「已停用」，CSV 表头改「停用时间/停用原因」
   const cancelRes = await call('POST', 'simcards/cancel', { id: newCardId, reason: '卡故障测试' }, cs);
   assert(cancelRes.status === 200, 'SIM 卡可停用登记');

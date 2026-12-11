@@ -14,7 +14,7 @@
     { route: 'simcards', label: 'SIM 卡管理', icon: '▣', roles: ['客服', '安装工程师', '系统管理员'] },
     { route: 'profiles', label: '车辆设备档案', icon: '▣', roles: ['客服', '系统管理员'] },
     { route: 'stats', label: '统计报表', icon: '◫', roles: ['客服', '系统管理员'] },
-    { route: 'logs', label: '操作日志', icon: '◷', roles: ['客服', '安装工程师', '系统管理员'] },
+    { route: 'logs', label: '操作日志', icon: '◷', roles: ['客服', '安装工程师', '系统管理员'], perm: 'log.view' },
     { route: 'users', label: '人员与字典', icon: '⚙', roles: ['系统管理员'] },
     { route: 'permissions', label: '权限配置', icon: '♙', roles: ['系统管理员'] }
   ];
@@ -74,12 +74,16 @@
 
   function renderNav() {
     const role = state.meta.user.role;
+    const myPerms = state.meta.myPermissions || [];
     const o = state.meta.overview;
     const counts = {
       workorders: role === '安装工程师' ? o.myPending + o.myProcessing : o.totalPending,
       simcards: o.pendingReturn
     };
-    $('#app-nav').innerHTML = NAV.filter((n) => n.roles.includes(role)).map((n) => {
+    // 带 perm 的菜单（如操作日志）按实际权限显隐；系统管理员默认拥有全部权限
+    const allowed = (n) => n.roles.includes(role)
+      && (!n.perm || role === '系统管理员' || myPerms.includes(n.perm));
+    $('#app-nav').innerHTML = NAV.filter(allowed).map((n) => {
       const label = role === '安装工程师' && n.route === 'simcards' ? '我的 SIM 卡'
         : role === '安装工程师' && n.route === 'workorders' ? '我的工单' : n.label;
       const badge = counts[n.route] ? `<span class="nav-count">${counts[n.route]}</span>` : '';

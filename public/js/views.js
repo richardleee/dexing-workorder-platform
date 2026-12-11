@@ -885,7 +885,7 @@ window.Views = (function () {
       const boxes = catalog.catalog.map((p) => `<label class="check-item">
         <input type="checkbox" class="checkbox" name="permissions" value="${E(p.key)}" ${checked.includes(p.key) ? 'checked' : ''}>${E(p.label)}</label>`).join('');
       return `<form data-form="user-permissions" data-id="${target.id}">
-        <div class="notice">为 <b>${E(target.name)}</b>（${E(target.role)}）勾选权限。保存后按勾选清单生效（覆盖角色默认，清空全部将恢复该角色默认权限）；系统管理员无需分配，默认拥有全部权限。</div>
+        <div class="notice">为 <b>${E(target.name)}</b>（${E(target.role)}）勾选权限。保存后严格按勾选清单生效并覆盖角色默认：全部取消则等于不授予任何权限（不会回退角色默认）；权限变更即时生效，例如取消「操作日志查看」后该账号将不再显示操作日志菜单、也无法访问操作日志。系统管理员无需分配，默认拥有全部权限。</div>
         <div class="field"><span class="field-label">可分配权限</span><div class="check-grid">${boxes}</div></div>
         <div class="btn-row" style="margin-top:12px"><button type="submit" class="btn btn-primary">保存权限</button></div>
       </form>`;
