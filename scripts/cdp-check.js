@@ -92,6 +92,9 @@ async function waitFor(fn, timeout = 15000) {
     await send('Runtime.enable');
     await send('Log.enable');
     await send('Page.enable');
+    await send('Network.enable');
+    // 静态资源带 max-age 缓存头，禁用缓存确保验收读到最新前端代码
+    await send('Network.setCacheDisabled', { cacheDisabled: true });
     await send('Page.navigate', { url: `${BASE}/` });
     await sleep(700);
     await evaluate(`localStorage.setItem('dexing_token', '${token}')`);
@@ -121,10 +124,14 @@ async function waitFor(fn, timeout = 15000) {
         assigneeOptions: target ? target.options.length : 0,
         hasSelf: target ? Array.from(target.options).some((o) => o.text.includes('客户自行维护')) : false,
         hasRemote: target ? Array.from(target.options).some((o) => o.text.includes('异地技术')) : false,
-        category: Array.from(document.querySelectorAll('[name="category"] option')).map((o) => o.value)
+        category: Array.from(document.querySelectorAll('[name="category"] option')).map((o) => o.value),
+        installDate: !!document.querySelector('[name="install_date"]'),
+        simDisplay: !!document.querySelector('[name="sim_iccid_display"]')
       };
     })()`);
     check('录入页含车辆 / 设备分组', formInfo.section && formInfo.vendor, JSON.stringify(formInfo));
+    check('录入页含安装日期与关联 SIM 卡号字段',
+      formInfo.installDate && formInfo.simDisplay, JSON.stringify(formInfo));
     check('设备故障类型为 9 个可选项（含其他）', formInfo.boxes === 9, JSON.stringify(formInfo));
     check('派单方式含客户自行维护 / 异地技术',
       formInfo.hasSelf && formInfo.hasRemote, JSON.stringify(formInfo));
@@ -142,6 +149,10 @@ async function waitFor(fn, timeout = 15000) {
     check('车辆设备档案页可正常渲染（备注列 / 导出按钮）',
       profileText.includes('车辆设备档案') && profileText.includes('批量导入')
       && profileText.includes('导出 CSV') && profileText.includes('备注'), `rows=${profileRows}`);
+    const profileHead = await evaluate("document.querySelector('#page-container table.data thead')?.innerText || ''");
+    check('车辆档案表头含安装日期 / SIM 卡号列',
+      profileHead.includes('安装日期') && profileHead.includes('SIM'),
+      `thead="${profileText}" | thead2="${profileHead}"`);
 
     await goto('permissions');
     const permText = await evaluate("document.querySelector('#page-container')?.innerText || ''");

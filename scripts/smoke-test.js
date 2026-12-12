@@ -762,6 +762,64 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
     assert(noDelete.status === 403, '无删除权限的账号调用删除接口被拒绝');
   }
 
+  // ===== 2026-12-12：安装日期 + SIM 卡号关联 + 字母卡号 =====
+  const letterIccid = `AB12CD${TAG}XY`; // 含字母的卡号
+  const letterCard = await call('POST', 'simcards', {
+    iccid: letterIccid, card_type: '全网卡', card_size: '中卡',
+    purchase_date: new Date().toISOString().slice(0, 10)
+  }, admin);
+  assert(letterCard.status === 200, '含字母的 ICCID 可正常入库');
+
+  // 档案保存安装日期 + SIM 卡号
+  const relPlate = `粤LD${TAG}`;
+  const savedProfile = await call('POST', 'vehicle-profiles', {
+    plate_no: relPlate, enterprise: '关联测试企业',
+    install_date: '2026-11-15', sim_iccid: letterIccid,
+    device_type: '定位终端'
+  }, admin);
+  assert(savedProfile.status === 200, '车辆档案可保存安装日期与 SIM 卡号');
+
+  // 按车牌 lookup 带出关联 SIM 卡信息（关联适配核心）
+  const profileLookup = await call('GET', `vehicle-profiles/lookup?plateNo=${encodeURIComponent(relPlate)}`, undefined, cs);
+  assert(profileLookup.status === 200 && profileLookup.data.data.install_date === '2026-11-15',
+    '车牌 lookup 带出安装日期');
+  assert(profileLookup.data.data.sim_iccid === letterIccid && profileLookup.data.data.simCard
+    && profileLookup.data.data.simCard.card_type === '全网卡',
+    '车牌 lookup 带出关联 SIM 卡号与卡类别');
+
+  // 按 ICCID 反查绑定车辆（SIM 侧关联适配）
+  const vehicleLookup = await call('GET', `vehicle-profiles/lookup-by-iccid?iccid=${letterIccid}`, undefined, cs);
+  assert(vehicleLookup.status === 200 && vehicleLookup.data.data.plate_no === relPlate,
+    '按卡号可反查绑定车辆车牌');
+  const simLookup = await call('GET', `simcards/lookup-by-iccid?iccid=${letterIccid}`, undefined, cs);
+  assert(simLookup.status === 200 && simLookup.data.data.status === '在库',
+    '按卡号可查卡类别与状态摘要');
+
+  // 工单录入带安装日期并沉淀档案（指派给领取卡片的工程师，便于后续绑卡）
+  const winnerToken = c1.status === 200 ? eng1 : eng2;
+  const woWithInstall = await call('POST', 'workorders', {
+    order_date: new Date().toISOString().slice(0, 10), install_date: '2026-11-20',
+    category: '新装', enterprise: '关联测试企业', plate_no: relPlate,
+    device_type: '定位终端', requirement: '安装日期沉淀测试',
+    assignee_target: `engineer:${holderId}`
+  }, cs);
+  assert(woWithInstall.status === 200, '工单录入可保存安装日期');
+  const woDetail = await call('GET', `workorders/${woWithInstall.data.data.id}`, undefined, cs);
+  assert(woDetail.data.data.install_date === '2026-11-20', '工单详情回显安装日期');
+  const lookupAfterWo = await call('GET', `vehicle-profiles/lookup?plateNo=${encodeURIComponent(relPlate)}`, undefined, cs);
+  assert(lookupAfterWo.data.data.install_date === '2026-11-20', '工单安装日期沉淀到车辆档案');
+
+  // 字母卡号后 4 位匹配（工程师领用后使用）
+  await call('POST', 'simcards/issue', { ids: [letterCard.data.data.id], holderId }, admin);
+  const letterLast4 = letterIccid.slice(-4).toLowerCase();
+  const useByLetter = await call('POST', `workorders/${woWithInstall.data.data.id}/use-sim`, { last4: letterLast4 }, winnerToken);
+  assert(useByLetter.status === 200, '字母卡号可用后 4 位（忽略大小写）匹配绑卡');
+
+  // 清理：解绑并删除字母测试卡
+  await call('POST', `workorders/${woWithInstall.data.data.id}/release-sim`, undefined, winnerToken);
+  await call('POST', 'simcards/cancel', { id: letterCard.data.data.id, reason: '测试清理' }, admin);
+  await call('POST', 'simcards/delete', { ids: [letterCard.data.data.id] }, admin);
+
   console.log(`\n=== 结果：${passed} 通过 / ${failed} 失败 ===\n`);
   process.exit(failed ? 1 : 0);
 })().catch((err) => {

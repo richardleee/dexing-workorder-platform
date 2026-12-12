@@ -269,6 +269,11 @@ window.Views = (function () {
         <div class="span-3 form-section-title">车辆信息</div>
         ${UI.field('运营状况', 'operating_status', { options: statusOptions, value: '正常', required: true, placeholder: '', compact: true })}
         ${UI.field('车辆类型', 'vehicle_type', { options: vehicleOptions, value: '普货', required: true, placeholder: '', compact: true })}
+        ${UI.field('安装日期', 'install_date', { type: 'date', compact: true })}
+        ${UI.field('关联 SIM 卡号（选车牌自动带出）', 'sim_iccid_display', {
+          compact: true, placeholder: '输入档案中已有车牌自动带出',
+          attrs: 'id="wo-sim-iccid" readonly', help: '来自车辆档案维护的 SIM 卡号，如需修改请到车辆设备档案'
+        })}
         <div class="span-3 form-section-title">故障与运维信息</div>
         ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', faultOptions, [], { span: 3, compact: true })}
         ${UI.field('其他故障备注（选择「其他」时必填）', 'fault_other_remark', { rows: 2, span: 2, compact: true, placeholder: '请说明具体故障现象' })}
@@ -302,7 +307,8 @@ window.Views = (function () {
     const driverPhone = d.driver_phone ? `<a href="tel:${E(d.driver_phone)}">${E(d.driver_phone)}</a>` : '—';
 
     const summary = [
-      ['工单日期', E(d.order_date)], ['类别', E(d.category)],
+      ['工单日期', E(d.order_date)], ['安装日期', d.install_date ? E(d.install_date) : '—'],
+      ['类别', E(d.category)],
       ['企业', E(UI.truncate(d.enterprise, 16))], ['车牌', `<span class="mono">${E(d.plate_no)}</span>`],
       ['处理工程师', d.assignee ? E(d.assignee.name) : '公共待处理池'], ['状态', UI.woTag(d.status)]
     ].map(([k, v]) => `<div class="wo-summary-item"><span>${E(k)}</span><b>${v}</b></div>`).join('');
@@ -330,7 +336,7 @@ window.Views = (function () {
         ${d.sim
           ? `<span class="inline-box slim">已绑定 <span class="mono">${E(d.sim.iccid)}</span> ${UI.simTag(d.sim.status)}
               <button class="btn btn-ghost btn-sm" data-action="release-sim" data-id="${d.id}">解绑</button></span>`
-          : `<input class="input input-sm sim-last4" id="sim-last4" maxlength="4" inputmode="numeric" placeholder="ICCID 后 4 位">
+          : `<input class="input input-sm sim-last4" id="sim-last4" maxlength="4" placeholder="ICCID 后 4 位（可含字母）">
              <button class="btn btn-primary btn-sm" data-action="use-sim" data-id="${d.id}">使用</button>
              <span class="help-text slim">可用 ${meta.mySims.length} 张</span>`}
         <div class="wo-complete-wrap">
@@ -642,7 +648,8 @@ window.Views = (function () {
       </form>
       <div class="table-wrap">${data.list.length ? `<table class="data table-compact"><thead><tr>
         <th>车牌号码</th><th>企业 / 运营状况</th><th>车辆类型</th><th>设备类别 / 型号</th>
-        <th>厂家 / 路数</th><th>BSD / 显示屏</th><th>硬盘 / 存储</th><th>备注</th><th>更新时间</th>
+        <th>厂家 / 路数</th><th>BSD / 显示屏</th><th>硬盘 / 存储</th>
+        <th>安装日期 / SIM 卡号</th><th>备注</th><th>更新时间</th>
         ${isStaff ? '<th>操作</th>' : ''}
       </tr></thead><tbody>${data.list.map((p) => `<tr>
         <td data-label="车牌号码" class="mono cell-title">${E(p.plate_no)}</td>
@@ -652,6 +659,7 @@ window.Views = (function () {
         <td data-label="厂家 / 路数">${E(p.device_manufacturer || '—')}<div class="cell-sub">${E(p.main_channels || '—')}</div></td>
         <td data-label="BSD / 显示屏">${E(p.has_bsd || '—')}<div class="cell-sub">${E(p.screen_size || '—')}</div></td>
         <td data-label="硬盘 / 存储">${p.hdd_capacity ? `${E(p.hdd_capacity)}G` : '—'}<div class="cell-sub">${E(p.storage_type || '—')}</div></td>
+        <td data-label="安装日期 / SIM 卡号">${p.install_date ? E(p.install_date) : '—'}<div class="cell-sub mono">${E(p.sim_iccid || '—')}</div></td>
         <td data-label="备注">${E(UI.truncate(p.remark || '—', 12))}</td>
         <td data-label="更新时间" class="muted">${UI.dt(p.updated_at)}</td>
         ${isStaff ? `<td class="actions">
@@ -705,7 +713,7 @@ window.Views = (function () {
       <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">确认修改</button></div>
     </form>`,
     simCreate: (meta) => `<form data-form="sim-create" class="form-grid">
-      ${UI.field('ICCID', 'iccid', { required: true, placeholder: '6~22 位数字', help: 'SIM 卡唯一标识，不可重复' })}
+      ${UI.field('ICCID', 'iccid', { required: true, placeholder: '6~22 位数字或字母', help: 'SIM 卡唯一标识，不可重复；可含字母' })}
       ${UI.field('卡类别', 'card_type', { options: meta.dicts.cardType, value: meta.dicts.cardType[0] || '', required: true, placeholder: '' })}
       ${UI.field('卡大小', 'card_size', { options: meta.cardSizes || ['大卡', '中卡', '小卡'], value: '', placeholder: '请选择（选填）' })}
       ${UI.field('卡商全称', 'card_vendor', { span: true, placeholder: '如 深圳市迅捷通信有限公司（选填）' })}
@@ -811,6 +819,7 @@ window.Views = (function () {
       <div class="span-2 form-section-title">车辆信息</div>
       ${UI.field('运营状况', 'operating_status', { options: statusOptions, value: d.operating_status || '正常', placeholder: '' })}
       ${UI.field('车辆类型', 'vehicle_type', { options: vehicleOptions, value: d.vehicle_type || '普货', placeholder: '' })}
+      ${UI.field('安装日期', 'install_date', { type: 'date', value: d.install_date || '' })}
       <div class="span-2 form-section-title">故障与运维信息</div>
       ${UI.checkboxes('设备故障类型（可多选）', 'fault_types', faultOptions, d.faultTypeList || [], { span: 2 })}
       ${UI.field('其他故障备注（选「其他」时必填）', 'fault_other_remark', { rows: 2, value: d.fault_other_remark || '', span: true })}
@@ -870,11 +879,18 @@ window.Views = (function () {
         ${UI.field('显示屏尺寸', 'screen_size', { value: faultFree(row.screen_size), placeholder: '如 7 寸' })}
         ${UI.field('硬盘容量（G）', 'hdd_capacity', { value: faultFree(row.hdd_capacity), placeholder: '如 500', attrs: 'inputmode="numeric"' })}
         ${UI.field('存储类型', 'storage_type', { options: STORAGE_TYPES, value: faultFree(row.storage_type), placeholder: '请选择' })}
+        <div class="span-2 form-section-title">安装与 SIM 卡</div>
+        ${UI.field('安装日期', 'install_date', { type: 'date', value: faultFree(row.install_date), placeholder: '' })}
+        ${UI.field('SIM 卡号（ICCID，可含字母）', 'sim_iccid', {
+          value: faultFree(row.sim_iccid), placeholder: '填写该车安装的 SIM 卡号',
+          attrs: 'data-action="iccid-lookup"', help: '输入台账中已有卡号可校验并带出卡类别 / 状态'
+        })}
+        <div id="iccid-lookup-hint" class="span-2 help-text" style="min-height:16px"></div>
         ${UI.field('备注', 'remark', { rows: 2, span: 2, value: faultFree(row.remark), placeholder: '选填，如安装位置、特殊注意事项' })}
         <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存档案</button></div>
       </form>`;
     },
-    profileImport: () => `<div class="notice">每行一辆车，逗号或制表符分隔，列顺序：<b>车牌, 企业, 运营状况, 车辆类型, 设备类别, 设备厂家, 设备型号, 主机路数, BSD, 显示屏, 硬盘容量, 存储类型, 备注</b>。仅车牌必填；备注选填；同车牌重复导入会覆盖更新。</div>
+    profileImport: () => `<div class="notice">每行一辆车，逗号或制表符分隔，列顺序：<b>车牌, 企业, 运营状况, 车辆类型, 设备类别, 设备厂家, 设备型号, 主机路数, BSD, 显示屏, 硬盘容量, 存储类型, 安装日期, SIM卡号, 备注</b>。仅车牌必填；安装日期格式 YYYY-MM-DD；SIM卡号可含字母；同车牌重复导入会覆盖更新。</div>
       <form data-form="profile-import">
         <div class="field"><span class="field-label">批量数据<span class="req">*</span></span>
           <textarea class="textarea" name="text" rows="9" placeholder="粤BD12345,侨城,正常,客运,录像机,有为,K5-P,8路,是,7寸,500,固态,停东区停车场&#10;粤B54321,某某物流,正常,普货,录像机,海康,DS-7808,8路,否,10寸,1000,机械," required></textarea></div>

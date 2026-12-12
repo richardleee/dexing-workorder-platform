@@ -357,6 +357,36 @@ const cases = [
       throw new Error('停用弹窗文案未更新');
     }
     return html;
+  }],
+  ['workorderNew（安装日期 + 关联 SIM 卡号带出字段）', () => {
+    const html = V.workorderNew(meta);
+    if (!html.includes('name="install_date"')) throw new Error('缺少安装日期字段');
+    if (!html.includes('name="sim_iccid_display"')) throw new Error('缺少关联 SIM 卡号展示字段');
+    return html;
+  }],
+  ['vehicleProfiles（安装日期 / SIM 卡号列）', () => {
+    const profileData = { list: [{
+      id: 1, plate_no: '粤BD12345', enterprise: '测试企业', operating_status: '正常',
+      vehicle_type: '客运', device_type: '定位终端', install_date: '2026-12-01', sim_iccid: '8986AB78900008',
+      updated_at: ts
+    }], total: 1, page: 1, pageSize: 25 };
+    const html = V.vehicleProfiles(state, profileData, adminMeta);
+    if (!html.includes('安装日期 / SIM 卡号')) throw new Error('缺少安装日期/SIM 卡号列');
+    if (!html.includes('8986AB78900008')) throw new Error('未显示 SIM 卡号');
+    return html;
+  }],
+  ['modal:profileEdit（安装日期 + SIM 卡号字段）', () => {
+    const html = V.modals.profileEdit({ plate_no: '粤BD12345', install_date: '2026-12-01', sim_iccid: '8986AB78900008' }, meta);
+    if (!html.includes('name="install_date"') || !html.includes('name="sim_iccid"')) {
+      throw new Error('档案编辑缺少安装日期/SIM 卡号字段');
+    }
+    if (!html.includes('data-action="iccid-lookup"')) throw new Error('SIM 卡号缺少联动校验');
+    return html;
+  }],
+  ['modal:simCreate（卡号允许字母提示）', () => {
+    const html = V.modals.simCreate(meta);
+    if (!html.includes('数字或字母') || !html.includes('可含字母')) throw new Error('卡号字母提示缺失');
+    return html;
   }]
 ];
 

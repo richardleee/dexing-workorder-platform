@@ -418,13 +418,43 @@
           if (!form) return;
           ['enterprise', 'operating_status', 'vehicle_type', 'device_type',
             'device_manufacturer', 'device_model', 'main_channels',
-            'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type'
+            'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type', 'install_date'
           ].forEach((k) => {
             const input = form.querySelector(`[name="${k}"]`);
             if (input && p[k]) input.value = p[k];
           });
-          UI.toast(`已带出「${plate}」的车辆与设备档案信息`, 'success');
+          // 关联适配：档案维护了 SIM 卡号时，带出卡号并提示卡类别 / 状态
+          const simDisplay = form.querySelector('[name="sim_iccid_display"]');
+          if (simDisplay) simDisplay.value = p.sim_iccid || '';
+          if (p.simCard) {
+            UI.toast(`已带出「${plate}」档案信息；关联 SIM ${p.simCard.iccid}（${p.simCard.card_type} · ${p.simCard.status}）`, 'success');
+          } else if (p.sim_iccid) {
+            UI.toast(`已带出「${plate}」档案信息；SIM 卡号 ${p.sim_iccid}（台账中未找到该卡）`, 'info');
+          } else {
+            UI.toast(`已带出「${plate}」的车辆与设备档案信息`, 'success');
+          }
         } catch (err) { UI.toast(err.message || '档案查询失败', 'error'); }
+      }
+      // 档案编辑弹窗输入 SIM 卡号时，反查台账校验卡类别 / 状态，并反查是否已绑定其他车辆
+      if (t.matches('[data-action="iccid-lookup"]')) {
+        const iccid = t.value.trim();
+        const form = t.closest('form');
+        const hint = form ? form.querySelector('#iccid-lookup-hint') : null;
+        if (!iccid) { if (hint) hint.textContent = ''; return; }
+        try {
+          const card = await Api.get(`simcards/lookup-by-iccid${Api.qs({ iccid })}`);
+          const vehicle = await Api.get(`vehicle-profiles/lookup-by-iccid${Api.qs({ iccid })}`);
+          if (!hint) return;
+          if (card) {
+            const bound = vehicle && vehicle.plate_no
+              ? `，已绑定车辆 ${vehicle.plate_no}` : '，尚未绑定车辆';
+            hint.style.color = '#067647';
+            hint.textContent = `✓ 台账中存在该卡：${card.card_type}${card.card_size ? ' · ' + card.card_size : ''} · ${card.status}${bound}`;
+          } else {
+            hint.style.color = '#b54708';
+            hint.textContent = `台账中暂无此卡号，保存档案不会自动建卡；请先在 SIM 卡管理入库。`;
+          }
+        } catch (err) { if (hint) { hint.style.color = '#b54708'; hint.textContent = err.message || '卡号校验失败'; } }
       }
     });
 
@@ -518,7 +548,7 @@
       case 'use-sim': {
         const input = $('#sim-last4');
         const last4 = input ? input.value.trim() : '';
-        if (!/^\d{4}$/.test(last4)) throw new Error('请输入 ICCID 后 4 位数字');
+        if (!/^[0-9A-Za-z]{4}$/.test(last4)) throw new Error('请输入 ICCID 后 4 位数字或字母');
         try {
           await Api.post(`workorders/${id}/use-sim`, { last4 });
           UI.toast('SIM 卡已绑定本工单', 'success');

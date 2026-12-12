@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS workorders (
   screen_size TEXT NOT NULL DEFAULT '',
   hdd_capacity TEXT NOT NULL DEFAULT '',
   storage_type TEXT NOT NULL DEFAULT '',
+  install_date TEXT NOT NULL DEFAULT '',
   fault_other_remark TEXT NOT NULL DEFAULT '',
   assignee_kind TEXT NOT NULL DEFAULT 'engineer',
   remote_note TEXT NOT NULL DEFAULT '',
@@ -145,6 +146,8 @@ CREATE TABLE IF NOT EXISTS vehicle_profiles (
   screen_size TEXT NOT NULL DEFAULT '',
   hdd_capacity TEXT NOT NULL DEFAULT '',
   storage_type TEXT NOT NULL DEFAULT '',
+  install_date TEXT NOT NULL DEFAULT '',
+  sim_iccid TEXT NOT NULL DEFAULT '',
   remark TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -256,6 +259,19 @@ function migrate() {
   }
   if (!columnExists('vehicle_profiles', 'remark')) {
     db.exec("ALTER TABLE vehicle_profiles ADD COLUMN remark TEXT NOT NULL DEFAULT ''");
+  }
+
+  // 安装日期 + 车辆绑定 SIM 卡 ICCID（2026-12-12）
+  // 工单侧只在 workorders 加 install_date；车辆档案侧同时加 install_date 与 sim_iccid。
+  // 幂等：仅当列不存在时 ALTER，历史数据保持为空，不丢数据。
+  if (!columnExists('workorders', 'install_date')) {
+    db.exec("ALTER TABLE workorders ADD COLUMN install_date TEXT NOT NULL DEFAULT ''");
+  }
+  if (!columnExists('vehicle_profiles', 'install_date')) {
+    db.exec("ALTER TABLE vehicle_profiles ADD COLUMN install_date TEXT NOT NULL DEFAULT ''");
+  }
+  if (!columnExists('vehicle_profiles', 'sim_iccid')) {
+    db.exec("ALTER TABLE vehicle_profiles ADD COLUMN sim_iccid TEXT NOT NULL DEFAULT ''");
   }
 
   // 卡类别改为新三类：历史卡按映射迁移到新口径，字典只保留三类。

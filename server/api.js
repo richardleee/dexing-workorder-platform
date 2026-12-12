@@ -26,7 +26,8 @@ const DICT_TYPES = ['device_type', 'card_type', 'operating_status', 'vehicle_typ
 // 客户故障描述已按用户要求下线，仅保留历史列，不再写入与展示
 const TEXT_EXTRA_FIELDS = [
   'onsite_check_desc', 'used_parts',
-  'device_manufacturer', 'device_model', 'main_channels', 'screen_size', 'hdd_capacity'
+  'device_manufacturer', 'device_model', 'main_channels', 'screen_size', 'hdd_capacity',
+  'install_date'
 ];
 const ENUM_EXTRA_FIELDS = {
   operating_status: 'operating_status',
@@ -49,7 +50,7 @@ const FIELD_LABELS = {
   accepted_at: '验收时间', acceptor: '验收人',
   device_manufacturer: '设备厂家', device_model: '设备型号', main_channels: '主机路数',
   has_bsd: 'BSD 盲区', screen_size: '显示屏尺寸', hdd_capacity: '硬盘容量',
-  storage_type: '存储类型'
+  storage_type: '存储类型', install_date: '安装日期', sim_iccid: 'SIM 卡号'
 };
 
 /** 把新增的车辆 / 故障 / 设备字段规范化为 SQL SET 片段，创建与编辑共用 */
@@ -363,6 +364,7 @@ function exportWorkorders(user, res, url) {
   const rows = listWorkorders(user, url, false);
   const headers = [
     { key: 'code', label: '工单编号' }, { key: 'order_date', label: '工单日期' },
+    { key: 'install_date', label: '安装日期' },
     { key: 'category', label: '类别' }, { key: 'status', label: '状态' },
     { key: 'enterprise', label: '企业名称' }, { key: 'customer_contact', label: '客户联系人' },
     { key: 'plate_no', label: '车牌号码' }, { key: 'driver_name', label: '司机' },
@@ -390,7 +392,8 @@ function upsertProfileFromWorkorder(wo) {
   const fields = [
     'enterprise', 'operating_status', 'vehicle_type', 'device_type',
     'device_manufacturer', 'device_model', 'main_channels',
-    'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type'
+    'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type',
+    'install_date'
   ];
   if (!wo.plate_no || !fields.some((f) => wo[f])) return;
   const existing = db.prepare('SELECT id FROM vehicle_profiles WHERE plate_no = ?').get(wo.plate_no);
@@ -846,8 +849,8 @@ function useSimOnWorkorder(user, wo, body) {
   if (iccid) {
     matched = list.filter((c) => c.iccid === iccid);
   } else {
-    if (!/^\d{4}$/.test(last4)) bad('请输入 ICCID 后 4 位数字');
-    matched = list.filter((c) => c.iccid.slice(-4) === last4);
+    if (!/^[0-9A-Za-z]{4}$/.test(last4)) bad('请输入 ICCID 后 4 位数字或字母');
+    matched = list.filter((c) => c.iccid.slice(-4).toUpperCase() === last4.toUpperCase());
   }
   if (!matched.length) bad('未找到匹配的 SIM 卡，请核对卡号后 4 位');
   if (matched.length > 1) {
@@ -891,7 +894,8 @@ function releaseSimFromWorkorder(user, wo) {
 const PROFILE_FIELDS = [
   'enterprise', 'operating_status', 'vehicle_type', 'device_type',
   'device_manufacturer', 'device_model', 'main_channels',
-  'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type', 'remark'
+  'has_bsd', 'screen_size', 'hdd_capacity', 'storage_type',
+  'install_date', 'sim_iccid', 'remark'
 ];
 
 function listVehicleProfiles(url) {
@@ -922,14 +926,39 @@ function exportVehicleProfiles(user, res, url) {
     { key: 'device_model', label: '设备型号' }, { key: 'main_channels', label: '主机路数' },
     { key: 'has_bsd', label: 'BSD 盲区' }, { key: 'screen_size', label: '显示屏尺寸' },
     { key: 'hdd_capacity', label: '硬盘容量(G)' }, { key: 'storage_type', label: '存储类型' },
+    { key: 'install_date', label: '安装日期' }, { key: 'sim_iccid', label: 'SIM 卡号' },
     { key: 'remark', label: '备注' }, { key: 'updated_at', label: '更新时间' }
   ];
   U.sendCsv(res, `车辆设备档案_${U.dateInCn()}.csv`, U.toCsv(headers, rows));
 }
 
 function lookupProfile(plateNo) {
-  return db.prepare('SELECT * FROM vehicle_profiles WHERE plate_no = ?')
-    .get(String(plateNo || '').trim()) || null;
+  const profile = db.prepare('SELECT * FROM vehicle_profiles WHERE plate_no = ?')
+    .get(String(plateNo || '').trim());
+  if (!profile) return null;
+  // 关联适配：档案里维护了 sim_iccid 时，一并带出该 SIM 卡的台账信息，供录单页展示卡号/类别/状态
+  let simCard = null;
+  if (profile.sim_iccid) {
+    simCard = db.prepare(`SELECT id, iccid, card_type, card_size, card_vendor, carrier, status
+      FROM sim_cards WHERE iccid = ?`).get(profile.sim_iccid) || null;
+  }
+  return { ...profile, simCard };
+}
+
+/** 按 ICCID 反查绑定该卡的车辆档案（SIM 卡管理侧关联适配） */
+function lookupVehicleByIccid(iccid) {
+  const key = String(iccid || '').trim();
+  if (!key) return null;
+  return db.prepare(`SELECT plate_no, enterprise, install_date, vehicle_type, device_type
+    FROM vehicle_profiles WHERE sim_iccid = ?`).get(key) || null;
+}
+
+/** 按 ICCID 精确查卡摘要，供档案编辑联动校验（不暴露领用人等敏感信息） */
+function lookupSimByIccid(iccid) {
+  const key = String(iccid || '').trim();
+  if (!key) return null;
+  return db.prepare(`SELECT iccid, card_type, card_size, card_vendor, carrier, status
+    FROM sim_cards WHERE iccid = ?`).get(key) || null;
 }
 
 function saveProfile(user, id, body) {
@@ -1097,7 +1126,8 @@ function exportSimCards(user, res, url) {
 
 function normalizeCard(raw, index) {
   const iccid = String(raw.iccid || '').trim();
-  if (!/^\d{6,22}$/.test(iccid)) bad(`第 ${index + 1} 张卡的 ICCID 不合法（应为 6~22 位数字）`);
+  // 卡号允许包含字母（部分运营商卡号带字母），仅限制为 6~22 位字母数字组合
+  if (!/^[0-9A-Za-z]{6,22}$/.test(iccid)) bad(`第 ${index + 1} 张卡的 ICCID 不合法（应为 6~22 位数字或字母）`);
   const cardType = String(raw.card_type || raw.cardType || '').trim();
   if (!cardType) bad(`第 ${index + 1} 张卡缺少卡类别`);
   if (!dictValues('card_type').includes(cardType)) {
@@ -1658,6 +1688,9 @@ async function handleApi(req, res, url) {
     }
 
     if (group === 'vehicle-profiles') {
+      if (method === 'GET' && parts[1] === 'lookup-by-iccid') {
+        return U.ok(res, lookupVehicleByIccid(url.searchParams.get('iccid')));
+      }
       if (method === 'GET' && parts[1] === 'lookup') {
         return U.ok(res, lookupProfile(url.searchParams.get('plateNo')));
       }
@@ -1712,6 +1745,9 @@ async function handleApi(req, res, url) {
     if (group === 'simcards') {
       if (parts[1] === 'export' && method === 'GET') return exportSimCards(user, res, url);
       if (parts[1] === 'mine' && method === 'GET') return U.ok(res, myAvailableSims(user));
+      if (parts[1] === 'lookup-by-iccid' && method === 'GET') {
+        return U.ok(res, lookupSimByIccid(url.searchParams.get('iccid')));
+      }
       if (!parts[1] && method === 'GET') return U.ok(res, listSimCards(user, url));
       if (!parts[1] && method === 'POST') return U.ok(res, createSimCard(user, await U.readBody(req)));
       if (parts[1] === 'import' && method === 'POST') return U.ok(res, importSimCards(user, await U.readBody(req)));
