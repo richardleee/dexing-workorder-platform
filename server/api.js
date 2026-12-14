@@ -1083,22 +1083,28 @@ function listSimCards(user, url, withPaging = true) {
   const keyword = (q.get('keyword') || '').trim();
   if (keyword) {
     clauses.push(`(s.iccid LIKE ? OR s.imei LIKE ? OR s.batch_no LIKE ? OR s.card_vendor LIKE ?
-      OR w.enterprise LIKE ? OR w.plate_no LIKE ? OR w.code LIKE ?)`);
+      OR w.enterprise LIKE ? OR w.plate_no LIKE ? OR w.code LIKE ?
+      OR vp.enterprise LIKE ? OR vp.plate_no LIKE ?)`);
     const like = `%${keyword}%`;
-    args.push(like, like, like, like, like, like, like);
+    args.push(like, like, like, like, like, like, like, like, like);
   }
   const enterprise = (q.get('enterprise') || '').trim();
-  if (enterprise) { clauses.push('w.enterprise LIKE ?'); args.push(`%${enterprise}%`); }
+  if (enterprise) { clauses.push('(w.enterprise LIKE ? OR vp.enterprise LIKE ?)'); args.push(`%${enterprise}%`, `%${enterprise}%`); }
   const plateNo = (q.get('plateNo') || '').trim();
-  if (plateNo) { clauses.push('w.plate_no LIKE ?'); args.push(`%${plateNo}%`); }
+  if (plateNo) { clauses.push('(w.plate_no LIKE ? OR vp.plate_no LIKE ?)'); args.push(`%${plateNo}%`, `%${plateNo}%`); }
   const sql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  // 企业 / 车牌 / 车辆类型 / 设备类型：优先取车辆档案（按 sim_iccid 关联），档案缺失时回退工单关联
   const rows = db.prepare(`
     SELECT s.*, h.name AS holder_name, w.code AS workorder_code,
-           w.enterprise AS workorder_enterprise, w.plate_no AS workorder_plate,
-           w.vehicle_type AS workorder_vehicle_type, w.device_type AS workorder_device_type
+           COALESCE(NULLIF(vp.enterprise, ''), w.enterprise) AS workorder_enterprise,
+           COALESCE(NULLIF(vp.plate_no, ''), w.plate_no) AS workorder_plate,
+           COALESCE(NULLIF(vp.vehicle_type, ''), w.vehicle_type) AS workorder_vehicle_type,
+           COALESCE(NULLIF(vp.device_type, ''), w.device_type) AS workorder_device_type,
+           vp.plate_no AS profile_plate, vp.install_date AS profile_install_date
     FROM sim_cards s
     LEFT JOIN users h ON h.id = s.holder_id
     LEFT JOIN workorders w ON w.id = s.workorder_id
+    LEFT JOIN vehicle_profiles vp ON vp.sim_iccid = s.iccid AND s.iccid <> '' AND vp.sim_iccid <> ''
     ${sql} ORDER BY s.id DESC
   `).all(...args).map((r) => ({ ...r, iccidMasked: U.maskIccid(r.iccid) }));
   if (!withPaging) return rows;

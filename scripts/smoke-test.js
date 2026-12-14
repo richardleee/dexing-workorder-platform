@@ -775,7 +775,7 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   const savedProfile = await call('POST', 'vehicle-profiles', {
     plate_no: relPlate, enterprise: '关联测试企业',
     install_date: '2026-11-15', sim_iccid: letterIccid,
-    device_type: '定位终端'
+    device_type: '定位终端', vehicle_type: '客运'
   }, admin);
   assert(savedProfile.status === 200, '车辆档案可保存安装日期与 SIM 卡号');
 
@@ -808,6 +808,21 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   assert(woDetail.data.data.install_date === '2026-11-20', '工单详情回显安装日期');
   const lookupAfterWo = await call('GET', `vehicle-profiles/lookup?plateNo=${encodeURIComponent(relPlate)}`, undefined, cs);
   assert(lookupAfterWo.data.data.install_date === '2026-11-20', '工单安装日期沉淀到车辆档案');
+
+  // SIM 列表：企业/车牌/车辆类型/设备类型 从车辆档案带出（卡尚未走工单时的关键场景）
+  const simList = await call('GET', `simcards?keyword=${letterIccid}`, undefined, admin);
+  const simRow = simList.data.data.list.find((c) => c.iccid === letterIccid);
+  assert(simRow && simRow.workorder_enterprise === '关联测试企业'
+    && simRow.workorder_plate === relPlate
+    && simRow.workorder_vehicle_type === '客运'
+    && simRow.workorder_device_type === '定位终端',
+    'SIM 列表四字段从车辆档案带出', JSON.stringify(simRow));
+  const simByProfileEnterprise = await call('GET', `simcards?enterprise=${encodeURIComponent('关联测试企业')}`, undefined, admin);
+  assert(simByProfileEnterprise.data.data.list.some((c) => c.iccid === letterIccid),
+    '按企业名称可筛出档案关联的卡');
+  const simByProfilePlate = await call('GET', `simcards?plateNo=${encodeURIComponent(relPlate)}`, undefined, admin);
+  assert(simByProfilePlate.data.data.list.some((c) => c.iccid === letterIccid),
+    '按车牌可筛出档案关联的卡');
 
   // 字母卡号后 4 位匹配（工程师领用后使用）
   await call('POST', 'simcards/issue', { ids: [letterCard.data.data.id], holderId }, admin);
