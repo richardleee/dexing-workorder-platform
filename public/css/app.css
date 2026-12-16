@@ -342,8 +342,9 @@ table.data.table-compact .cell-sub { font-size: 11.5px; margin-top: 1px; }
 .kv-grid .kv .v { font-size: 12.5px; }
 .photo-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 54px; }
 .photo-strip img { width: 72px; height: 54px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; }
-.photo-upload { position: relative; width: 72px; height: 54px; border: 1px dashed var(--brand); border-radius: 6px; display: grid; place-items: center; font-size: 11px; color: var(--brand); cursor: pointer; }
+.photo-upload { position: relative; width: 72px; height: 54px; border: 1px dashed var(--brand); border-radius: 6px; display: grid; place-items: center; font-size: 11px; color: var(--brand); cursor: pointer; text-align: center; line-height: 1.25; padding: 2px; }
 .photo-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.photo-upload:hover { background: var(--brand-soft, #eef4ff); }
 .timeline-compact { list-style: none; margin: 0; padding: 0; }
 .timeline-compact li { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; border-bottom: 1px dashed #eef1f6; border-left: none; }
 .timeline-compact li::before { display: none; }

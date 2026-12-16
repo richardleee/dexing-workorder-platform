@@ -403,6 +403,29 @@ const cases = [
       if (!html.includes(`<option value="${n}"`)) throw new Error(`缺少 ${n} 选项`);
     }
     return html;
+  }],
+  ['workorderDetail（照片可拍照或从相册选择）', () => {
+    const html = V.workorderDetail(wo, meta);
+    const inputs = html.match(/<input[^>]*data-action="upload-photo"[^>]*>/g) || [];
+    if (inputs.length !== 2) throw new Error(`应有拍照与相册两个入口，实际 ${inputs.length}`);
+    if (!inputs.some((i) => i.includes('capture="environment"'))) throw new Error('缺少拍照入口');
+    if (!inputs.some((i) => i.includes('multiple') && !i.includes('capture'))) throw new Error('缺少无 capture 的相册入口');
+    if (!html.includes('可拍照或从相册选择')) throw new Error('缺少来源提示文案');
+    return html;
+  }],
+  ['workorderDetail（工程师本人亦可拍照或从相册选择）', () => {
+    const engMeta = { ...meta, user: { id: 2, name: '李工', role: '安装工程师' } };
+    const html = V.workorderDetail(wo, engMeta);
+    const inputs = html.match(/<input[^>]*data-action="upload-photo"[^>]*>/g) || [];
+    if (inputs.length !== 2) throw new Error(`工程师应有双入口，实际 ${inputs.length}`);
+    return html;
+  }],
+  ['modal:editWo（修改时可在弹窗内拍照或从相册选择）', () => {
+    const html = V.modals.editWo(wo, meta);
+    const inputs = html.match(/<input[^>]*data-action="upload-photo"[^>]*>/g) || [];
+    if (inputs.length !== 2) throw new Error(`修改弹窗应有双入口，实际 ${inputs.length}`);
+    if (!html.includes('id="modal-photo-strip"')) throw new Error('修改弹窗缺少照片区容器');
+    return html;
   }]
 ];
 

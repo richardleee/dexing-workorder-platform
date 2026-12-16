@@ -101,12 +101,30 @@ window.UI = (function () {
       ${help ? `<div class="help-text">${esc(help)}</div>` : ''}
     </div>`;
   }
-  return { esc, dt, date, truncate, woTag, simTag, empty, pagination, toast, modal, closeModal, option, field, checkboxes };
+  /** 现场照片双入口：拍照（capture 调摄像头） / 从相册选择（无 capture，可多选） */
+  function photoPicker(woId) {
+    return `<label class="photo-upload" title="调用摄像头拍照"><input type="file" accept="image/*" capture="environment" data-action="upload-photo" data-id="${esc(woId)}"><span>拍照</span></label>
+      <label class="photo-upload" title="从手机相册选择照片"><input type="file" accept="image/*" multiple data-action="upload-photo" data-id="${esc(woId)}"><span>从相册选择</span></label>`;
+  }
+  return { esc, dt, date, truncate, woTag, simTag, empty, pagination, toast, modal, closeModal, option, field, checkboxes, photoPicker };
 })();
 
 window.Views = (function () {
   const E = UI.esc;
   const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+
+  /** 现场照片区：缩略图 + 拍照/从相册选择双入口。manage=可上传，remove=可删除 */
+  function photoStrip(woId, photos, manage, remove = false, inModal = false) {
+    const items = (photos || []).length
+      ? photos.map((p) => `<div class="photo-item">
+          <img src="${E(p.url)}" alt="现场照片" data-action="zoom-photo" data-src="${E(p.url)}">
+          ${remove ? `<button type="button" class="photo-del" data-action="delete-photo" data-id="${E(woId)}" data-photo-id="${E(p.id)}" title="删除误传照片">×</button>` : ''}
+        </div>`).join('')
+      : '<span class="muted">暂无现场照片</span>';
+    const picker = manage ? UI.photoPicker(woId) : '';
+    if (inModal) return `<div class="photo-strip" id="modal-photo-strip">${items}${picker}</div>`;
+    return `<div class="photo-strip">${items}${picker}</div>`;
+  }
   const OPERATING_STATUS = ['正常', '注销', '过户'];
   const VEHICLE_TYPES = ['客运', '危运', '渣土车', '搅拌车', '普货'];
   const FAULT_TYPES = [
@@ -362,16 +380,9 @@ window.Views = (function () {
       actionBar = `<div class="wo-actions"><span class="muted">该工单已指派给 ${E(d.assignee ? d.assignee.name : '其他工程师')}，您无法处理。</span></div>`;
     }
 
-    const canDeletePhoto = isStaff || (isEng && mine && canAct);
-    const photos = d.photos.length
-      ? d.photos.map((p) => `<div class="photo-item">
-          <img src="${E(p.url)}" alt="现场照片" data-action="zoom-photo" data-src="${E(p.url)}">
-          ${canDeletePhoto ? `<button type="button" class="photo-del" data-action="delete-photo" data-id="${d.id}" data-photo-id="${p.id}" title="删除误传照片">×</button>` : ''}
-        </div>`).join('')
-      : '<span class="muted">暂无现场照片</span>';
-    const upload = mine && canAct
-      ? `<label class="photo-upload"><input type="file" accept="image/*" capture="environment" data-action="upload-photo" data-id="${d.id}"><span>+ 上传照片</span></label>`
-      : '';
+    // 客服 / 管理员在修改工单时可补传照片；工程师本人在待处理 / 已接收任务时可传（完成前需至少 1 张）
+    const canManagePhoto = isStaff || (isEng && mine && canAct);
+    const photos = photoStrip(d.id, d.photos, canManagePhoto, canManagePhoto);
     const timelineClass = d.logs.length > 3
       ? 'timeline timeline-compact collapsed' : 'timeline timeline-compact';
     const logs = d.logs.length ? `<ul class="${timelineClass}" id="wo-timeline">${d.logs.map((l) => `<li>
@@ -443,9 +454,9 @@ window.Views = (function () {
             ${d.cancel_reason ? kv('作废原因', E(d.cancel_reason)) : kv('作废 / 取消时间', UI.dt(d.cancelled_at))}
           </div>
         </section>
-        <section class="wo-section">
-          <h4>现场照片 <span class="sub">${d.photos.length} / 9 张 · 完成工单前需至少 1 张</span></h4>
-          <div class="photo-strip">${photos}${upload}</div>
+        <section class="wo-section" id="wo-photo-section">
+          <h4>现场照片 <span class="sub">${d.photos.length} / 9 张 · 可拍照或从相册选择 · 完成工单前需至少 1 张</span></h4>
+          ${photos}
         </section>
         <section class="wo-section">
           <h4>操作时间轴 ${toggleBtn}</h4>
@@ -840,6 +851,8 @@ window.Views = (function () {
       ${UI.field('显示屏尺寸', 'screen_size', { value: d.screen_size || '' })}
       ${UI.field('硬盘容量（G）', 'hdd_capacity', { value: d.hdd_capacity || '' })}
       ${UI.field('存储类型', 'storage_type', { options: STORAGE_TYPES, value: d.storage_type || '', placeholder: '请选择' })}
+      <div class="span-2 form-section-title">现场照片（可拍照或从相册选择，上传后立即保存）</div>
+      <div class="span-2">${photoStrip(d.id, d.photos, true, false, true)}</div>
       <div class="span-2 btn-row" style="margin-top:6px"><button type="submit" class="btn btn-primary">保存修改</button></div>
     </form>`;
     },
@@ -916,5 +929,5 @@ window.Views = (function () {
     photoZoom: (src) => `<div style="text-align:center"><img src="${E(src)}" alt="现场照片" style="max-width:100%;max-height:70vh;border-radius:8px"></div>`
   };
 
-  return { dashboard, workorders, workorderNew, workorderDetail, simcards, stats, operationLogs, users, vehicleProfiles, permissionPanel, modals, woTabs, simTabs };
+  return { dashboard, workorders, workorderNew, workorderDetail, simcards, stats, operationLogs, users, vehicleProfiles, permissionPanel, modals, woTabs, simTabs, photoStrip };
 })();

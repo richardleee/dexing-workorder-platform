@@ -145,6 +145,27 @@ async function waitFor(fn, timeout = 15000) {
     const detail = await evaluate("document.querySelector('#page-container')?.innerText || ''");
     check('工单详情显示故障与运维信息分区', detail.includes('故障与运维信息'));
     check('工单详情显示分享到技术运维群按钮', detail.includes('分享到技术运维群'));
+    const photoInputs = await evaluate(`Array.from(document.querySelectorAll('#wo-photo-section [data-action="upload-photo"]'))
+      .map(i => ({ capture: i.hasAttribute('capture'), multiple: i.multiple }))`);
+    check('工单详情现场照片可拍照或从相册选择',
+      photoInputs.length === 2
+      && photoInputs.some((i) => i.capture)
+      && photoInputs.some((i) => !i.capture && i.multiple),
+      JSON.stringify(photoInputs));
+    // 打开修改弹窗，确认弹窗内同样提供双入口
+    const editTrigger = await evaluate(`(() => {
+      const b = document.querySelector('[data-action="edit-wo"]');
+      if (b) { b.click(); return true; } return false;
+    })()`);
+    await sleep(300);
+    const modalPhotoInputs = await evaluate(`Array.from(document.querySelectorAll('#modal-photo-strip [data-action="upload-photo"]'))
+      .map(i => ({ capture: i.hasAttribute('capture'), multiple: i.multiple }))`);
+    check('修改工单弹窗内可拍照或从相册选择',
+      editTrigger && modalPhotoInputs.length === 2
+      && modalPhotoInputs.some((i) => i.capture)
+      && modalPhotoInputs.some((i) => !i.capture && i.multiple),
+      JSON.stringify({ editTrigger, modalPhotoInputs }));
+    await evaluate(`UI.closeModal()`);
 
     await goto('profiles');
     const profileText = await evaluate("document.querySelector('#page-container')?.innerText || ''");

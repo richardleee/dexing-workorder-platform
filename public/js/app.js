@@ -386,13 +386,24 @@
         state.filters[key].page = 1;
         render(); return;
       }
-      if (t.matches('[data-action="upload-photo"]') && t.files && t.files[0]) {
+      if (t.matches('[data-action="upload-photo"]') && t.files && t.files.length) {
+        const files = Array.from(t.files);
+        const inModal = !!t.closest('#modal-root');
         try {
-          UI.toast('正在压缩并上传照片…');
-          const image = await compressImage(t.files[0]);
-          await Api.post(`workorders/${t.dataset.id}/photos`, { image });
-          UI.toast('照片上传成功', 'success');
-          await render();
+          UI.toast(`正在压缩并上传 ${files.length} 张照片…`);
+          for (const file of files) {
+            const image = await compressImage(file);
+            await Api.post(`workorders/${t.dataset.id}/photos`, { image });
+          }
+          UI.toast(`成功上传 ${files.length} 张照片`, 'success');
+          if (inModal) {
+            // 修改弹窗内上传：只刷新照片区，保留弹窗里尚未保存的表单编辑
+            const d = await Api.get(`workorders/${t.dataset.id}`);
+            const strip = document.getElementById('modal-photo-strip');
+            if (strip) strip.outerHTML = Views.photoStrip(d.id, d.photos, true, false, true);
+          } else {
+            await render();
+          }
         } catch (err) { UI.toast(err.message || '照片上传失败', 'error'); }
         t.value = '';
         return;

@@ -721,9 +721,14 @@ function completeWorkorder(user, wo, body) {
   });
 }
 
+/** 上传现场照片：工程师仅可在自有未终结工单上传；客服 / 管理员修改工单时不受状态与指派限制 */
 function addPhoto(user, wo, body) {
-  assertMine(user, wo);
-  if (!['待处理', '已接收任务'].includes(wo.status)) bad('当前工单状态不允许上传照片');
+  if (isEngineer(user)) {
+    assertMine(user, wo);
+    if (!['待处理', '已接收任务'].includes(wo.status)) bad('当前工单状态不允许上传照片');
+  } else {
+    requireRole(user, ['客服', '系统管理员']);
+  }
   const count = db.prepare('SELECT COUNT(*) AS c FROM photos WHERE workorder_id = ?').get(wo.id).c;
   if (count >= 9) bad('单个工单最多上传 9 张照片');
   const m = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/.exec(String(body.image || ''));

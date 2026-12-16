@@ -181,6 +181,19 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   assert(deleted.status === 200 && deleted.data.data.remaining === 1, '误传照片可删除并更新剩余张数');
   const gone = await fetch(`${BASE}${photo.data.data.url}`);
   assert(gone.status === 404, '已删除照片文件不可再访问');
+  // 客服在修改工单时可补传现场照片（不再被 assertMine 拒绝）
+  const csPhoto = await call('POST', `workorders/${woId}/photos`, { image: TINY_PNG }, cs);
+  assert(csPhoto.status === 200 && csPhoto.data.data.url.startsWith('/uploads/'), '客服修改工单时可上传现场照片');
+  const adminPhoto = await call('POST', `workorders/${woId}/photos`, { image: TINY_PNG }, admin);
+  assert(adminPhoto.status === 200, '管理员可上传现场照片');
+  // 相册多选场景：连续上传多张均成功，单张上限与总数上限仍由后端校验
+  const multi1 = await call('POST', `workorders/${woId}/photos`, { image: TINY_PNG }, cs);
+  const multi2 = await call('POST', `workorders/${woId}/photos`, { image: TINY_PNG }, cs);
+  assert(multi1.status === 200 && multi2.status === 200, '相册多张照片可连续入库');
+  // 清理本轮额外照片，保持后续「剩余 1 张」断言稳定
+  for (const p of [csPhoto, adminPhoto, multi1, multi2]) {
+    await call('DELETE', `workorders/${woId}/photos/${p.data.data.id}`, undefined, cs);
+  }
 
   // 11. 完成工单 → SIM 自动置为已使用（现场检查描述与使用配件为必填）
   const completeMissing = await call('POST', `workorders/${woId}/complete`, { process_note: '安装调试完成' }, winner);
