@@ -387,6 +387,22 @@ const cases = [
     const html = V.modals.simCreate(meta);
     if (!html.includes('数字或字母') || !html.includes('可含字母')) throw new Error('卡号字母提示缺失');
     return html;
+  }],
+  ['workorders（每页显示行数选择器 20/50/100）', () => {
+    const html = V.workorders(state, woData, meta);
+    if (!html.includes('data-action="page-size"')) throw new Error('工单列表缺少行数选择器');
+    for (const n of [20, 50, 100]) {
+      if (!html.includes(`<option value="${n}"`)) throw new Error(`缺少 ${n} 选项`);
+    }
+    return html;
+  }],
+  ['simcards（每页显示行数选择器 20/50/100）', () => {
+    const html = V.simcards(state, simData, meta);
+    if (!html.includes('data-action="page-size"')) throw new Error('SIM 列表缺少行数选择器');
+    for (const n of [20, 50, 100]) {
+      if (!html.includes(`<option value="${n}"`)) throw new Error(`缺少 ${n} 选项`);
+    }
+    return html;
   }]
 ];
 

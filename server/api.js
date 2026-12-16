@@ -264,12 +264,25 @@ function rollbackSimCard(wo, actorId) {
   simLog(card.id, '工单作废回退', actorId, `工单 ${wo.code} 作废，卡回退为已领用`);
 }
 
-function workorderDetail(wo) {
-  const logs = db.prepare(`
-    SELECT l.*, u.name AS actor_name FROM workorder_logs l
+/** 工程师视角脱敏：隐藏 detail 中出现的工程师姓名（如「指定工程师：刘工」） */
+function maskEngineerNames(text) {
+  if (!text) return text;
+  return String(text)
+    .replace(/(指定工程师|处理工程师)[：:]\s*([^，,；;、\s]+)/g, (m, label) => `${label}：（已隐藏）`);
+}
+
+function workorderDetail(wo, viewer) {
+  const isEngViewer = viewer && viewer.role === '安装工程师';
+  let logs = db.prepare(`
+    SELECT l.*, u.name AS actor_name, u.role AS actor_role FROM workorder_logs l
     LEFT JOIN users u ON u.id = l.actor_id
     WHERE l.workorder_id = ? ORDER BY l.id ASC
   `).all(wo.id);
+  if (isEngViewer) {
+    // 工程师仅看与自己相关的操作：客服 / 管理员的操作 + 本人操作；其他工程师的操作整条隐藏
+    logs = logs.filter((l) => l.actor_role !== '安装工程师' || l.actor_id === viewer.id)
+      .map((l) => ({ ...l, detail: maskEngineerNames(l.detail) }));
+  }
   const photos = db.prepare('SELECT id, file_path, created_at FROM photos WHERE workorder_id = ? ORDER BY id ASC')
     .all(wo.id)
     .map((p) => ({ id: p.id, url: `/uploads/${path.basename(p.file_path)}`, createdAt: p.created_at }));
@@ -1448,11 +1461,15 @@ function getStats(user) {
   const byCategory = Object.fromEntries(
     db.prepare('SELECT category, COUNT(*) AS c FROM workorders GROUP BY category').all().map((r) => [r.category, r.c])
   );
+  // 最近工单：工程师仅可见指派给本人的工单（不含其他工程师 / 公共池单），客服与管理员可见全部
+  const recentWhere = isEngineer(user) ? 'WHERE w.assignee_id = ?' : '';
+  const recentArgs = isEngineer(user) ? [user.id] : [];
   const recent = db.prepare(`
     SELECT w.code, w.enterprise, w.status, w.completed_at, w.closed_at, a.name AS assignee_name
     FROM workorders w LEFT JOIN users a ON a.id = w.assignee_id
+    ${recentWhere}
     ORDER BY w.id DESC LIMIT 8
-  `).all();
+  `).all(...recentArgs);
   return {
     workorders: {
       total, byStatus, byCategory,
@@ -1727,7 +1744,7 @@ async function handleApi(req, res, url) {
       }
       const body = method === 'POST' || method === 'PATCH' || method === 'PUT' ? await U.readBody(req) : {};
 
-      if (!parts[2] && method === 'GET') return U.ok(res, workorderDetail(wo));
+      if (!parts[2] && method === 'GET') return U.ok(res, workorderDetail(wo, user));
       if (!parts[2] && method === 'PATCH') return U.ok(res, patchWorkorder(user, wo, body));
       if (method === 'DELETE' && parts[2] === 'photos' && parts[3]) {
         return U.ok(res, deletePhoto(user, wo, Number(parts[3])));

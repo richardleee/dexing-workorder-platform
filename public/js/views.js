@@ -25,10 +25,17 @@ window.UI = (function () {
   function empty(text = '暂无数据') {
     return `<div class="empty"><span class="empty-icon">▤</span>${esc(text)}</div>`;
   }
-  function pagination(page, pageSize, total) {
+  function pagination(page, pageSize, total, sizes = null) {
     const pages = Math.max(1, Math.ceil(total / pageSize));
+    const sizeSelect = Array.isArray(sizes) && sizes.length
+      ? `<label class="page-size">每页
+          <select class="select input-sm" data-action="page-size">${sizes.map((n) =>
+            `<option value="${n}" ${Number(n) === Number(pageSize) ? 'selected' : ''}>${n}</option>`).join('')}
+          </select> 条</label>`
+      : '';
     return `<div class="pagination compact-pager">
       <span>共 <b>${total}</b> 条 · 第 ${page}/${pages} 页</span>
+      ${sizeSelect}
       <div class="pager">
         <button class="btn btn-outline btn-sm" data-action="page" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button>
         <button class="btn btn-outline btn-sm" data-action="page" data-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>下一页</button>
@@ -225,7 +232,7 @@ window.Views = (function () {
             ? `<button class="btn btn-primary btn-sm" data-action="claim" data-id="${r.id}">领取</button>` : ''}
         </td>
       </tr>`).join('')}</tbody></table>` : UI.empty('没有符合条件的工单')}</div>
-      ${UI.pagination(data.page, data.pageSize, data.total)}
+      ${UI.pagination(data.page, data.pageSize, data.total, [20, 50, 100])}
     </div>`;
   }
 
@@ -516,7 +523,7 @@ window.Views = (function () {
           ${isEng && r.status === '已领用' && r.holder_id === meta.user.id ? `<button class="btn btn-outline btn-sm" data-action="sim-return-one" data-id="${r.id}">交回</button>` : ''}
         </td>
       </tr>`).join('')}</tbody></table>` : UI.empty('没有符合条件的 SIM 卡')}</div>
-      ${UI.pagination(data.page, data.pageSize, data.total)}
+      ${UI.pagination(data.page, data.pageSize, data.total, [20, 50, 100])}
     </div>`;
   }
 

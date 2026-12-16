@@ -835,6 +835,39 @@ const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
   await call('POST', 'simcards/cancel', { id: letterCard.data.data.id, reason: '测试清理' }, admin);
   await call('POST', 'simcards/delete', { ids: [letterCard.data.data.id] }, admin);
 
+  // ===== 2026-12-16：分页行数 + 工作台/时间轴工程师可见性 =====
+  // 1) 每页显示行数：pageSize 20/50/100 生效并回显
+  for (const size of [20, 50, 100]) {
+    const paged = await call('GET', `workorders?pageSize=${size}`, undefined, cs);
+    assert(paged.status === 200 && paged.data.data.pageSize === size
+      && paged.data.data.list.length <= size, `工单列表 pageSize=${size} 生效`);
+  }
+  const simPaged = await call('GET', `simcards?pageSize=50`, undefined, admin);
+  assert(simPaged.status === 200 && simPaged.data.data.pageSize === 50, 'SIM 列表 pageSize=50 生效');
+
+  // 2) 工作台最近工单：工程师仅看到指派给自己的工单
+  const engStats = await call('GET', 'stats', undefined, eng1);
+  const engName = (await call('GET', 'auth/me', undefined, eng1)).data.data.user.name;
+  assert(engStats.status === 200 && Array.isArray(engStats.data.data.recent)
+    && engStats.data.data.recent.every((r) => r.assignee_name === engName || !r.assignee_name),
+    '工程师工作台最近工单仅含本人负责的工单', JSON.stringify(engStats.data.data.recent));
+  const csStats = await call('GET', 'stats', undefined, cs);
+  assert(csStats.status === 200 && csStats.data.data.recent.length > 0
+    && csStats.data.data.workorders.total >= engStats.data.data.workorders.total,
+    '客服工作台最近工单/统计不受工程师可见性过滤影响');
+
+  // 3) 操作时间轴：工程师查看指派给自己的工单，detail 中工程师姓名被脱敏
+  const myWoDetail = await call('GET', `workorders/${woWithInstall.data.data.id}`, undefined, winnerToken);
+  const allDetails = JSON.stringify((myWoDetail.data.data.logs || []).map((l) => l.detail));
+  assert(myWoDetail.status === 200 && Array.isArray(myWoDetail.data.data.logs),
+    '工程师可查看自己工单详情');
+  assert(!/指定工程师：(李工|王工|刘工|陈工)/.test(allDetails),
+    '工程师视角时间轴脱敏：不显示指定工程师姓名', allDetails.slice(0, 200));
+  // 客服视角仍可见原始指派信息
+  const csWoDetail = await call('GET', `workorders/${woWithInstall.data.data.id}`, undefined, cs);
+  assert(csWoDetail.data.data.logs.some((l) => /指定工程师/.test(l.detail || '')),
+    '客服视角时间轴保留指派信息');
+
   console.log(`\n=== 结果：${passed} 通过 / ${failed} 失败 ===\n`);
   process.exit(failed ? 1 : 0);
 })().catch((err) => {

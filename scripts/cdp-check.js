@@ -112,6 +112,9 @@ async function waitFor(fn, timeout = 15000) {
     check('工单列表显示运营状况 / 车辆类型列', woHead.includes('运营 / 车辆'), woHead);
     const woToolbar = await evaluate("document.querySelector('.page-head .btn-row')?.innerText || ''");
     check('工单列表显示批量验收按钮', woToolbar.includes('验收完成'), woToolbar);
+    const woSizeOpts = await evaluate("Array.from(document.querySelectorAll('[data-action=\"page-size\"] option')).map(o=>o.value)");
+    check('工单列表每页行数选择器含 20/50/100',
+      ['20', '50', '100'].every((n) => woSizeOpts.includes(n)), JSON.stringify(woSizeOpts));
 
     await goto('workorders/new');
     const formInfo = await evaluate(`(() => {
@@ -175,6 +178,9 @@ async function waitFor(fn, timeout = 15000) {
     check('SIM 台账显示卡商与新关联列',
       simHead.includes('卡商全称') && simHead.includes('企业名称 / 车牌')
       && simHead.includes('车辆类型 / 设备类型'), simHead);
+    const simSizeOpts = await evaluate("Array.from(document.querySelectorAll('[data-action=\"page-size\"] option')).map(o=>o.value)");
+    check('SIM 台账每页行数选择器含 20/50/100',
+      ['20', '50', '100'].every((n) => simSizeOpts.includes(n)), JSON.stringify(simSizeOpts));
     const simStatusUi = await evaluate(`(() => {
       const tabs = document.querySelector('.tabs')?.innerText || '';
       const bulk = document.querySelector('.bulk-bar')?.innerText || '';

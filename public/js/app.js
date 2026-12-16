@@ -23,7 +23,7 @@
     meta: null,
     route: 'dashboard',
     filters: {
-      wo: { tab: '', keyword: '', customer: '', category: '', status: '', doneFrom: '', doneTo: '', assigneeId: '', page: 1, pageSize: 25 },
+      wo: { tab: '', keyword: '', customer: '', category: '', status: '', doneFrom: '', doneTo: '', assigneeId: '', page: 1, pageSize: 20 },
       sim: { tab: '', keyword: '', enterprise: '', plateNo: '', cardType: '', holderId: '', page: 1, pageSize: 20 },
       profile: { keyword: '', plateNo: '', page: 1, pageSize: 25 },
       logs: { code: '', action: '', actor: '', dateFrom: '', dateTo: '', page: 1, pageSize: 25 }
@@ -379,6 +379,13 @@
 
     document.addEventListener('change', async (e) => {
       const t = e.target;
+      // 每页显示行数切换（工单管理 / SIM 卡管理）
+      if (t.matches('[data-action="page-size"]')) {
+        const key = state.route === 'simcards' ? 'sim' : 'wo';
+        state.filters[key].pageSize = Math.min(100, Math.max(1, Number(t.value) || 20));
+        state.filters[key].page = 1;
+        render(); return;
+      }
       if (t.matches('[data-action="upload-photo"]') && t.files && t.files[0]) {
         try {
           UI.toast('正在压缩并上传照片…');
